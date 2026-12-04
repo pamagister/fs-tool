@@ -487,7 +487,7 @@ def test_cli_photosort_apply_dry_run(tmp_path: Path, cli: Any) -> None:
             str(plan_path),
         ],
     )
-    # Dry run (no --yes): nothing changes.
+    # Dry run (no --apply): nothing changes.
     before = {p.name for p in (tmp_path / "Camera").iterdir() if p.is_file()}
     code, out = run_cli(
         cli,
@@ -521,7 +521,7 @@ def test_cli_photosort_apply_move_for_real(tmp_path: Path, cli: Any) -> None:
             "photosort",
             "apply",
             str(plan_path),
-            "--yes",
+            "--apply",
             "--mode",
             "move",
         ],
@@ -555,7 +555,7 @@ def test_cli_photosort_apply_copy_for_real(tmp_path: Path, cli: Any) -> None:
             "photosort",
             "apply",
             str(plan_path),
-            "--yes",
+            "--apply",
             "--mode",
             "copy",
         ],

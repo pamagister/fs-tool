@@ -2616,15 +2616,15 @@ def photosort_apply(
         "--mode",
         help="move or copy files to their targets.",
     ),
-    yes: bool = typer.Option(
+    apply: bool = typer.Option(
         False,
-        "--yes",
+        "--apply",
         help="Actually execute the plan (default: dry run).",
     ),
 ) -> int:
     """Execute a plan: move or copy photos to their target folders.
 
-    Without ``--yes`` this is a dry run: no file is created, moved or copied.
+    Without ``--apply`` this is a dry run: no file is created, moved or copied.
     """
     from fs_tool.core.photosort.apply import MODE_COPY, MODE_MOVE, apply_plan
     from fs_tool.core.photosort.plan import Event, MoveOp, Plan
@@ -2669,14 +2669,14 @@ def photosort_apply(
         allowed_roots=tuple(ctx.obj.allow_root),
         write_roots=tuple(ctx.obj.write_root),
         mode=mode,
-        dry_run=not yes,
-        yes=yes,
+        dry_run=not apply,
+        yes=apply,
         allow_manipulate_originals=ctx.obj.allow_manipulate_originals,
     )
 
     if ctx.obj.output_format == "plain":
         mode_word = "MOVED" if mode == MODE_MOVE else "COPIED"
-        prefix = "" if yes else "DRY-RUN (planned) "
+        prefix = "" if apply else "DRY-RUN (planned) "
         typer.echo(
             f"{prefix}{mode_word}: {result['executed']}  "
             f"skipped={result['skipped']}  errors={len(result['errors'])}"
@@ -2691,7 +2691,7 @@ def photosort_apply(
         command="photosort.apply",
         result={
             "mode": mode,
-            "dry_run": not yes,
+            "dry_run": not apply,
             "executed": result["executed"],
             "skipped": result["skipped"],
             "operations": result["operations"],
