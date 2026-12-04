@@ -4,6 +4,12 @@ Scans a root directory, derives event windows from date-prefixed master
 folders, clusters loose master images into placeholder events, assigns
 secondary sources (e.g. Signal) to event windows, and leftovers to monthly
 folders. Produces a move/copy plan without touching the filesystem.
+
+GPX track points (or embedded EXIF GPS) serve as location markers: a jump in
+GPS distance starts a new event folder, while the temporal cohesion of the
+cluster is always preserved (never sort purely by place).  Each cluster gets
+a folder name built from the places visited in it
+(e.g. ``2026-10-14 Olbia Alghero Sassari - Sardinien - Italien``).
 """
 
 from __future__ import annotations
@@ -16,7 +22,14 @@ from pathlib import Path
 from typing import Any
 
 from fs_tool.core.photosort.dates import datetime_from_name, photo_date
-from fs_tool.core.photosort.gps import gps_from_exif, haversine_km
+from fs_tool.core.photosort.gps import (
+    format_place_name,
+    gps_from_exif,
+    haversine_km,
+    nearest_gpx_point,
+    parse_gpx_points,
+    place_components_from_gps,
+)
 
 IMAGE_EXTS = {
     ".jpg",
@@ -38,9 +51,11 @@ IMAGE_EXTS = {
 
 RE_FOLDER_DATE = re.compile(r"^(\d{4})-(\d{2})(?:-(\d{2}))?")
 
-DEFAULT_MASTER_GAP = 2  # days
-DEFAULT_MASTER_MAX_SPAN = 14  # days
+DEFAULT_MASTER_GAP = 2  # days between consecutive photos before split
+DEFAULT_MASTER_MAX_SPAN = 14  # days; max duration of a loose-master cluster
 DEFAULT_MASTER_GPS_DIST = 100  # km; 0 disables GPS-based splitting
+DEFAULT_MIN_INTERVAL_DAYS = 2  # min duration of an event interval (days)
+DEFAULT_MAX_INTERVAL_DAYS = 24  # max duration of an event interval (days)
 PLACEHOLDER = "Unbenannt"
 
 
@@ -48,8 +63,11 @@ PLACEHOLDER = "Unbenannt"
 class Photo:
     path: str
     source: str
-    date: str
-    date_origin: str
+    date: str  # ISO date
+    date_origin: str  # exif / filename / mtime
+    dt: datetime  # capture datetime (for sorting / GPX matching)
+    lat: float | None = None
+    lon: float | None = None
 
 
 @dataclass
@@ -59,6 +77,7 @@ class Event:
     start: str
     end: str
     is_master: bool
+    places: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -82,7 +101,7 @@ def is_image(path: Path) -> bool:
 
 
 def scan(root: Path, ignore_aux: bool = True) -> list[Photo]:
-    """Scan ``root`` for photos and extract capture dates."""
+    """Scan ``root`` for photos and extract capture dates + GPS."""
     photos: list[Photo] = []
     for dirpath, dirnames, filenames in os.walk(root):
         dp = Path(dirpath)
@@ -95,7 +114,12 @@ def scan(root: Path, ignore_aux: bool = True) -> list[Photo]:
             if not is_image(p):
                 continue
             iso, origin = photo_date(p)
-            photos.append(Photo(str(p), source, iso, origin))
+            dt = datetime_from_name(p.name)
+            if dt is None:
+                dt = datetime.fromisoformat(iso)
+            gps = gps_from_exif(p)
+            lat, lon = gps if gps else (None, None)
+            photos.append(Photo(str(p), source, iso, origin, dt, lat, lon))
     return photos
 
 
@@ -172,6 +196,47 @@ def _valid_date(y: int, m: int, d: int) -> str | None:
         return None
 
 
+def _collect_places(
+    cluster: list[tuple[datetime, Photo]],
+    geocoder: Any,
+) -> tuple[list[str], list[str], str | None]:
+    """Collect unique city / region / country components from a cluster's GPS points."""
+    cities: list[str] = []
+    regions: list[str] = []
+    countries: list[str] = []
+    seen_cities: set[str] = set()
+    seen_regions: set[str] = set()
+    seen_countries: set[str] = set()
+    for _dt, p in cluster:
+        if p.lat is None or p.lon is None:
+            continue
+        comp = place_components_from_gps(p.lat, p.lon, geocoder)
+        if not comp:
+            continue
+        city = comp.get("city")
+        if city and city not in seen_cities:
+            seen_cities.add(city)
+            cities.append(city)
+        region = comp.get("region")
+        if region and region not in seen_regions:
+            seen_regions.add(region)
+            regions.append(region)
+        country = comp.get("country")
+        if country and country not in seen_countries:
+            seen_countries.add(country)
+            countries.append(country)
+    country = countries[0] if countries else None
+    return cities, regions, country
+
+
+def _cluster_name(start_date: str, places: tuple[list[str], list[str], str | None]) -> str:
+    cities, regions, country = places
+    place_name = format_place_name(cities, regions, country)
+    if place_name:
+        return f"{start_date} {place_name}"
+    return f"{start_date} {PLACEHOLDER}"
+
+
 def cluster_loose_master(
     root: Path,
     photos: list[Photo],
@@ -180,11 +245,23 @@ def cluster_loose_master(
     gap_days: int,
     max_span: int,
     gps_dist_km: float,
+    min_interval_days: int,
+    max_interval_days: int,
+    gpx_points: list[tuple[datetime, float, float]],
+    geocoder: Any,
 ) -> tuple[list[Event], dict[str, tuple[str, str]]]:
     """Cluster loose master images into placeholder events.
 
     Returns (new_events, loose_map) where loose_map maps a loose photo path to
     (target_dir, reason).
+
+    Splitting rules (a new cluster starts when *any* condition holds, but a
+    GPS jump only splits if the current cluster already spans at least
+    ``min_interval_days`` so single-day trips are never fragmented by a GPS
+    blip):
+      * time gap between consecutive photos > ``gap_days``
+      * cluster duration from its start > ``max_interval_days`` (hard cap)
+      * GPS distance between consecutive photos > ``gps_dist_km`` (location marker)
     """
     if not master_source:
         return [], {}
@@ -199,32 +276,51 @@ def cluster_loose_master(
         else:
             remaining.append(p)
 
-    items = []
+    # Attach GPX locations to photos that lack embedded EXIF GPS.
     for p in remaining:
-        dt = datetime_from_name(Path(p.path).name) or datetime.fromisoformat(p.date)
-        gps = gps_from_exif(Path(p.path)) if gps_dist_km else None
-        items.append((dt, p, gps))
+        if p.lat is None or p.lon is None:
+            pt = nearest_gpx_point(p.dt, gpx_points)
+            if pt:
+                _pt_lat, _pt_lon = pt
+                p.lat, p.lon = _pt_lat, _pt_lon
+
+    items = [(p.dt, p) for p in remaining]
     items.sort(key=lambda t: (t[0], t[1].path))
 
-    clusters: list[list[tuple[Any, ...]]] = []
-    cur: list[tuple[Any, ...]] = []
+    clusters: list[list[tuple[datetime, Photo]]] = []
+    cur: list[tuple[datetime, Photo]] = []
     prev_dt: datetime | None = None
     prev_gps: tuple[float, float] | None = None
-    for dt, p, gps in items:
+    cluster_start_dt: datetime | None = None
+
+    for dt, p in items:
         split = False
+        p_lat, p_lon = p.lat, p.lon
         if cur:
-            if (dt - cur[0][0]).days > max_span:
+            # Hard cap: cluster may not exceed max_interval_days from its start.
+            if cluster_start_dt is not None and (dt - cluster_start_dt).days > max_interval_days:
                 split = True
+            # Gap between consecutive photos.
             if prev_dt is not None and (dt - prev_dt).days > gap_days:
                 split = True
-            if gps_dist_km and gps and prev_gps and haversine_km(prev_gps, gps) > gps_dist_km:
+            # GPS jump as location marker, but only after min_interval_days.
+            if (
+                gps_dist_km
+                and p_lat is not None
+                and p_lon is not None
+                and prev_gps is not None
+                and haversine_km(prev_gps, (p_lat, p_lon)) > gps_dist_km
+                and cluster_start_dt is not None
+                and (dt - cluster_start_dt).days >= min_interval_days
+            ):
                 split = True
         if split and cur:
             clusters.append(cur)
             cur = []
-        cur.append((dt, p, gps))
-        if gps:
-            prev_gps = gps
+        if not cur:
+            cluster_start_dt = dt
+        cur.append((dt, p))
+        prev_gps = (p_lat, p_lon) if (p_lat is not None and p_lon is not None) else None
         prev_dt = dt
     if cur:
         clusters.append(cur)
@@ -232,10 +328,11 @@ def cluster_loose_master(
     new_events: list[Event] = []
     for cl in clusters:
         start, end = cl[0][1].date, cl[-1][1].date
-        name = f"{start} {PLACEHOLDER}"
+        places = _collect_places(cl, geocoder)
+        name = _cluster_name(start, places)
         d = mroot / name
-        new_events.append(Event(name, str(d), start, end, True))
-        for _dt, p, _gps in cl:
+        new_events.append(Event(name, str(d), start, end, True, places=list(places[0])))
+        for _dt, p in cl:
             loose_map[p.path] = (str(d), "master-loose")
     return new_events, loose_map
 
@@ -295,6 +392,10 @@ def build_plan(
     master_gap: int = DEFAULT_MASTER_GAP,
     master_max_span: int = DEFAULT_MASTER_MAX_SPAN,
     master_gps_dist: float = DEFAULT_MASTER_GPS_DIST,
+    min_interval_days: int = DEFAULT_MIN_INTERVAL_DAYS,
+    max_interval_days: int = DEFAULT_MAX_INTERVAL_DAYS,
+    gpx_path: Path | None = None,
+    geocoder: Any = None,
 ) -> Plan:
     """Build a move/copy plan for all photos under ``root``.
 
@@ -302,8 +403,21 @@ def build_plan(
     """
     photos = scan(root, ignore_aux=ignore_aux)
     master_source, existing = derive_master_events(root, photos, ignore_aux=ignore_aux)
+
+    gpx_points = parse_gpx_points(gpx_path) if gpx_path else []
+
     new_events, loose_map = cluster_loose_master(
-        root, photos, master_source, existing, master_gap, master_max_span, master_gps_dist
+        root,
+        photos,
+        master_source,
+        existing,
+        master_gap,
+        master_max_span,
+        master_gps_dist,
+        min_interval_days,
+        max_interval_days,
+        gpx_points,
+        geocoder,
     )
     signal_events = existing + new_events
     assignment, unassigned = assign_secondary(photos, master_source, signal_events)

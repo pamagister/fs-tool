@@ -9,6 +9,7 @@ from __future__ import annotations
 import io
 import json
 from contextlib import redirect_stderr, redirect_stdout
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -32,6 +33,7 @@ from fs_tool.core.photosort.plan import (
     DEFAULT_MASTER_MAX_SPAN,
     PLACEHOLDER,
     MoveOp,
+    Photo,
     Plan,
     build_plan,
     collision_free,
@@ -574,3 +576,364 @@ def test_cli_photosort_invalid_mode(tmp_path: Path, cli: Any) -> None:
         ["--allow-root", str(tmp_path), "photosort", "apply", str(plan_path), "--mode", "bogus"],
     )
     assert code == EXIT_INVALID_ARGS
+
+
+# --------------------------------------------------------------------------- #
+# GPX track parsing
+# --------------------------------------------------------------------------- #
+
+
+def _write_gpx(tmp_path: Path, points: list[tuple[str, float, float]]) -> Path:
+    """Write a minimal GPX 1.1 file with timestamped track points."""
+    lines = [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        '<gpx version="1.1" creator="test" xmlns="http://www.topografix.com/GPX/1/1">',
+        "  <trk><trkseg>",
+    ]
+    for ts, lat, lon in points:
+        lines.append(f'    <trkpt lat="{lat}" lon="{lon}"><time>{ts}</time></trkpt>')
+    lines += ["  </trkseg></trk>", "</gpx>"]
+    p = tmp_path / "track.gpx"
+    p.write_text("\n".join(lines), encoding="utf-8")
+    return p
+
+
+def test_parse_gpx_points(tmp_path: Path) -> None:
+    from fs_tool.core.photosort.gps import parse_gpx_points
+
+    gpx = _write_gpx(
+        tmp_path,
+        [
+            ("2026-10-14T08:00:00Z", 40.93, 9.50),
+            ("2026-10-14T10:00:00Z", 40.92, 9.49),
+            ("2026-10-16T08:00:00Z", 52.52, 13.40),
+        ],
+    )
+    pts = parse_gpx_points(gpx)
+    assert len(pts) == 3
+    assert pts[0] == (datetime(2026, 10, 14, 8, 0, tzinfo=UTC), 40.93, 9.50)
+    assert pts[1] == (datetime(2026, 10, 14, 10, 0, tzinfo=UTC), 40.92, 9.49)
+    assert pts[2] == (datetime(2026, 10, 16, 8, 0, tzinfo=UTC), 52.52, 13.40)
+
+
+def test_parse_gpx_points_empty(tmp_path: Path) -> None:
+    from fs_tool.core.photosort.gps import parse_gpx_points
+
+    p = tmp_path / "empty.gpx"
+    p.write_text("<gpx></gpx>", encoding="utf-8")
+    assert parse_gpx_points(p) == []
+
+
+def test_nearest_gpx_point() -> None:
+    from fs_tool.core.photosort.gps import nearest_gpx_point, parse_gpx_points
+
+    gpx = _write_gpx(
+        Path("/tmp"),
+        [
+            ("2026-10-14T08:00:00Z", 40.93, 9.50),
+            ("2026-10-14T12:00:00Z", 40.92, 9.49),
+            ("2026-10-14T18:00:00Z", 52.52, 13.40),
+        ],
+    )
+    pts = parse_gpx_points(gpx)
+    # 11:00 is 1h from 12:00 and 3h from 08:00 -> picks 12:00 point.
+    nearest = nearest_gpx_point(datetime(2026, 10, 14, 11, 0, tzinfo=UTC), pts)
+    assert nearest == (40.92, 9.49)
+
+
+# --------------------------------------------------------------------------- #
+# Place name formatting
+# --------------------------------------------------------------------------- #
+
+
+def test_format_place_name_multiple_cities() -> None:
+    from fs_tool.core.photosort.gps import format_place_name
+
+    name = format_place_name(["Olbia", "Alghero", "Sassari"], ["Sardinien"], "Italien")
+    assert name == "Olbia Alghero Sassari - Sardinien - Italien"
+
+
+def test_format_place_name_germany_omits_country() -> None:
+    from fs_tool.core.photosort.gps import format_place_name
+
+    name = format_place_name(["Berlin"], [], "Deutschland")
+    assert name == "Berlin"
+
+
+def test_format_place_name_germany_omits_country_even_with_region() -> None:
+    from fs_tool.core.photosort.gps import format_place_name
+
+    name = format_place_name(["Berlin"], ["Berlin"], "Deutschland")
+    assert name == "Berlin - Berlin"
+
+
+def test_format_place_name_city_only() -> None:
+    from fs_tool.core.photosort.gps import format_place_name
+
+    assert format_place_name(["Olbia"], [], None) == "Olbia"
+
+
+def test_format_place_name_no_parts_returns_none() -> None:
+    from fs_tool.core.photosort.gps import format_place_name
+
+    assert format_place_name([], [], None) is None
+
+
+# --------------------------------------------------------------------------- #
+# Place components from GPS (mock geocoder)
+# --------------------------------------------------------------------------- #
+
+
+class _MockGeocoder:
+    """Deterministic mock geocoder returning fixed address components."""
+
+    def __init__(self, mapping: dict[tuple[float, float], dict[str, str | None]]):
+        self._mapping = mapping
+
+    def reverse(
+        self,
+        ll: tuple[float, float],
+        language: str = "de",
+        exactly_one: bool = True,
+    ):
+        class _Loc:
+            def __init__(self, addr):
+                self.raw = {"address": addr}
+
+        addr = self._mapping.get(ll, {})
+        return _Loc(addr) if addr else None
+
+
+def test_place_components_from_gps_multiple_cities() -> None:
+    from fs_tool.core.photosort.gps import place_components_from_gps
+
+    geocoder = _MockGeocoder(
+        {
+            (40.93, 9.50): {"city": "Olbia", "region": "Sardinien", "country": "Italien"},
+            (40.92, 9.49): {"city": "Alghero", "region": "Sardinien", "country": "Italien"},
+            (40.91, 9.48): {"city": "Sassari", "region": "Sardinien", "country": "Italien"},
+        }
+    )
+    comps = place_components_from_gps(40.93, 9.50, geocoder)
+    assert comps == {"city": "Olbia", "region": "Sardinien", "country": "Italien"}
+
+
+def test_place_components_from_gps_no_geocoder() -> None:
+    from fs_tool.core.photosort.gps import place_components_from_gps
+
+    assert place_components_from_gps(40.93, 9.50, None) is None
+
+
+# --------------------------------------------------------------------------- #
+# Clustering with GPS jumps and place names
+# --------------------------------------------------------------------------- #
+
+
+def _make_photo(
+    path: Path, dt: datetime, lat: float | None = None, lon: float | None = None
+) -> Photo:
+    iso = dt.date().isoformat()
+    return Photo(str(path), "Camera", iso, "filename", dt, lat, lon)
+
+
+def test_cluster_gps_jump_creates_new_event_with_place_names(tmp_path: Path) -> None:
+    from fs_tool.core.photosort.plan import cluster_loose_master, derive_master_events
+
+    geocoder = _MockGeocoder(
+        {
+            (40.93, 9.50): {"city": "Olbia", "region": "Sardinien", "country": "Italien"},
+            (40.92, 9.49): {"city": "Alghero", "region": "Sardinien", "country": "Italien"},
+            (40.91, 9.48): {"city": "Sassari", "region": "Sardinien", "country": "Italien"},
+            (52.52, 13.40): {"city": "Berlin", "region": None, "country": "Deutschland"},
+        }
+    )
+
+    root = tmp_path
+    camera = root / "Camera"
+    camera.mkdir()
+
+    # Two days in Sardinia (close together), then a jump to Berlin.
+    p1 = _make_photo(camera / "PXL_20261014_080000.jpg", datetime(2026, 10, 14, 8, 0), 40.93, 9.50)
+    p2 = _make_photo(camera / "PXL_20261014_100000.jpg", datetime(2026, 10, 14, 10, 0), 40.92, 9.49)
+    p3 = _make_photo(camera / "PXL_20261016_080000.jpg", datetime(2026, 10, 16, 8, 0), 52.52, 13.40)
+
+    photos = [p1, p2, p3]
+    # Ensure Camera is recognised as master source by having a date-prefixed event folder.
+    (camera / "2026-03-10 Existing Event").mkdir()
+    master_source, existing = derive_master_events(root, photos)
+    assert master_source == "Camera"
+    assert len(existing) == 1
+
+    new_events, _ = cluster_loose_master(
+        root,
+        photos,
+        master_source,
+        existing,
+        gap_days=2,
+        max_span=14,
+        gps_dist_km=100,
+        min_interval_days=2,
+        max_interval_days=24,
+        gpx_points=[],
+        geocoder=geocoder,
+    )
+
+    names = {e.name for e in new_events}
+    assert len(new_events) == 2
+    sardinia = [n for n in names if "Sardinien" in n]
+    berlin = [n for n in names if "Berlin" in n]
+    assert len(sardinia) == 1
+    assert "Olbia Alghero" in sardinia[0]
+    assert "Sardinien - Italien" in sardinia[0]
+    assert len(berlin) == 1
+    assert berlin[0].startswith("2026-10-16 Berlin")
+
+
+def test_cluster_gps_jump_respected_min_interval_no_split(tmp_path: Path) -> None:
+    """A GPS jump within min_interval_days must not split the cluster."""
+    from fs_tool.core.photosort.plan import cluster_loose_master, derive_master_events
+
+    geocoder = _MockGeocoder(
+        {
+            (40.93, 9.50): {"city": "Olbia", "region": "Sardinien", "country": "Italien"},
+            (52.52, 13.40): {"city": "Berlin", "region": None, "country": "Deutschland"},
+        }
+    )
+
+    root = tmp_path
+    camera = root / "Camera"
+    camera.mkdir()
+
+    # Same day, GPS jump but min_interval_days=2 prevents split.
+    p1 = _make_photo(camera / "a.jpg", datetime(2026, 10, 14, 8, 0), 40.93, 9.50)
+    p2 = _make_photo(camera / "b.jpg", datetime(2026, 10, 14, 10, 0), 52.52, 13.40)
+
+    photos = [p1, p2]
+    (camera / "2026-03-10 Existing Event").mkdir()
+    master_source, existing = derive_master_events(root, photos)
+    new_events, _ = cluster_loose_master(
+        root,
+        photos,
+        master_source,
+        existing,
+        gap_days=2,
+        max_span=14,
+        gps_dist_km=100,
+        min_interval_days=2,  # need 2 days before GPS split allowed
+        max_interval_days=24,
+        gpx_points=[],
+        geocoder=geocoder,
+    )
+
+    assert len(new_events) == 1  # GPS jump within min_interval_days -> no split
+    assert "Olbia" in new_events[0].name
+    assert "Berlin" in new_events[0].name
+    assert "Sardinien - Italien" in new_events[0].name
+
+
+def test_cluster_max_interval_hard_cap(tmp_path: Path) -> None:
+    """A cluster must not exceed max_interval_days from its start."""
+    from fs_tool.core.photosort.plan import cluster_loose_master, derive_master_events
+
+    geocoder = _MockGeocoder({})
+
+    root = tmp_path
+    camera = root / "Camera"
+    camera.mkdir()
+
+    # 30 days span with max_interval_days=7 -> multiple clusters.
+    photos = [
+        _make_photo(camera / f"PXL_202610{d:02d}_000000.jpg", datetime(2026, 10, d))
+        for d in range(1, 31)
+    ]
+    (camera / "2026-03-10 Existing Event").mkdir()
+    master_source, existing = derive_master_events(root, photos)
+    new_events, _ = cluster_loose_master(
+        root,
+        photos,
+        master_source,
+        existing,
+        gap_days=2,
+        max_span=14,
+        gps_dist_km=0,
+        min_interval_days=2,
+        max_interval_days=7,
+        gpx_points=[],
+        geocoder=geocoder,
+    )
+
+    assert len(new_events) > 1
+    for ev in new_events:
+        span = date.fromisoformat(ev.end).toordinal() - date.fromisoformat(ev.start).toordinal()
+        assert span <= 7
+
+
+# --------------------------------------------------------------------------- #
+# build_plan end-to-end with GPX and geocode
+# --------------------------------------------------------------------------- #
+
+
+def test_build_plan_with_gpx_uses_gpx_for_missing_exif_gps(tmp_path: Path) -> None:
+    from fs_tool.core.photosort.plan import build_plan
+
+    gpx = _write_gpx(
+        tmp_path,
+        [
+            ("2026-10-14T08:00:00Z", 40.93, 9.50),
+            ("2026-10-14T12:00:00Z", 40.92, 9.49),
+        ],
+    )
+    geocoder = _MockGeocoder(
+        {
+            (40.93, 9.50): {"city": "Olbia", "region": "Sardinien", "country": "Italien"},
+            (40.92, 9.49): {"city": "Alghero", "region": "Sardinien", "country": "Italien"},
+        }
+    )
+
+    camera = tmp_path / "Camera"
+    camera.mkdir()
+    (camera / "2026-03-10 Existing Event").mkdir()
+    # No EXIF GPS -> GPX provides location.
+    (camera / "PXL_20261014_080000.jpg").write_bytes(b"\xff\xd8\xff")
+    (camera / "PXL_20261014_120000.jpg").write_bytes(b"\xff\xd8\xff")
+
+    plan = build_plan(
+        tmp_path,
+        gpx_path=gpx,
+        geocoder=geocoder,
+        master_gps_dist=100,
+        min_interval_days=2,
+        max_interval_days=24,
+    )
+
+    assert plan.photos == 2
+    master_events = [e for e in plan.events if e.is_master]
+    assert len(master_events) >= 1
+    # Both photos in the same cluster (same day, close together, < min_interval)
+    sardinia_events = [e for e in master_events if "Sardinien" in e.name]
+    assert len(sardinia_events) == 1
+    assert "Olbia Alghero" in sardinia_events[0].name
+
+
+def test_photos_are_placed_by_date_when_no_gps(tmp_path: Path) -> None:
+    """Photos without GPS fall back to date-based monthly/event windows."""
+    from fs_tool.core.photosort.plan import build_plan
+
+    camera = tmp_path / "Camera"
+    camera.mkdir()
+    e1 = camera / "2026-03-10 Event A"
+    e1.mkdir()
+    (e1 / "PXL_20260310_000000.jpg").write_bytes(b"\xff\xd8\xff")
+    (e1 / "PXL_20260313_000000.jpg").write_bytes(b"\xff\xd8\xff")
+    (camera / "PXL_20260312_000000.jpg").write_bytes(b"\xff\xd8\xff")  # loose, in event window
+
+    signal = tmp_path / "Signal"
+    signal.mkdir()
+    (signal / "signal-2026-04-01-00-00-00.jpg").write_bytes(b"\xff\xd8\xff")  # leftover
+
+    plan = build_plan(tmp_path)
+
+    # The loose master image goes into the event window.
+    assert any("PXL_20260312" in m.src for m in plan.moves if m.reason == "master-window")
+    # The Signal leftover goes into a monthly folder.
+    assert any("signal-2026-04-01" in m.src for m in plan.moves if m.reason == "monthly")

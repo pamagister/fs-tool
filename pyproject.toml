@@ -131,6 +131,7 @@ python_version = "3.11"
 strict = true
 warn_return_any = true
 warn_unused_ignores = true
+ignore_missing_imports = ["PIL", "PIL.Image", "PIL.ExifTags", "geopy"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]

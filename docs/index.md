@@ -53,14 +53,30 @@ images whose filename carries the send time rather than the capture time), and f
 
 Workflow (plan-first, safe by default):
 
-1. ``fs-tool photosort scan <root>`` — list photos with capture dates and origin.
+1. ``fs-tool photosort scan <root>`` — list photos with capture dates, origin and GPS.
 2. ``fs-tool photosort group <root> --out plan.json`` — build a move/copy plan; nothing is changed on disk.
-3. Review the plan, tune ``--master-gap`` / ``--master-gps-dist`` / ``--master-max-span`` and re-run until the clusters look right.
-4. ``fs-tool photosort apply plan.json --yes --mode move`` (or ``--mode copy``) — execute; without ``--yes`` it is a dry run.
+3. Review the plan, tune ``--master-gap`` / ``--master-gps-dist`` / ``--master-max-span`` /
+   ``--min-interval`` / ``--max-interval`` and re-run until the clusters look right.
+4. ``fs-tool photosort apply plan.json --apply --mode move`` (or ``--mode copy``) — execute;
+   without ``--apply`` it is a dry run.
+
+Capture date priority: EXIF ``DateTimeOriginal`` > filename > file mtime.
+
+**Location-based clustering.**  When photos carry embedded EXIF GPS coordinates (or a GPX track file
+is supplied via ``--gpx``), a jump in GPS distance beyond ``--master-gps-dist`` starts a new event
+folder — but only if the current cluster already spans at least ``--min-interval`` days (default: 2).
+A cluster may span at most ``--max-interval`` days (default: 24).  This guarantees temporal cohesion:
+photos are never sorted purely by place; a GPS break merely marks where a new folder may begin.
+
+Photos without GPS fall back to date-based placement in existing event windows or monthly folders.
+
+**Folder naming.**  With ``--geocode`` (needs the optional ``geopy`` package), each cluster's folder
+name is built from the places visited in it, e.g.
+``2026-10-14 Olbia Alghero Sassari - Sardinien - Italien``.  Cities are joined with spaces, then
+region and country are appended separated by `` - ``.  For Germany the country name is omitted.
 
 The command reuses fs-tool's safety model (allowed roots, write roots, originals protection) and never overwrites
 existing files. Install the optional ``geopy`` dependency for place-based folder names:
-``uv sync --group docs`` is not needed; ``geopy`` ships in the ``photosort`` extra:
 ``uv pip install fs-tool-cli[photosort]``.
 
 ## Project Vision
