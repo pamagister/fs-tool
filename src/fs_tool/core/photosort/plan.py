@@ -538,3 +538,55 @@ def build_plan(
 
     plan.moves = moves
     return plan
+
+
+def render_plan_markdown(plan: Plan) -> str:
+    """Render a plan as a human-readable Markdown file tree.
+
+    Each event folder becomes a ``##`` heading; the files that will be moved
+    into it are listed as ``- filename`` bullet points.  Folders that already
+    contain their files (no moves) are shown with a ``_(already in place)_``
+    note so the preview reflects the full target structure.
+    """
+    # Group moves by target directory.
+    by_dir: dict[str, list[str]] = {}
+    for m in plan.moves:
+        target_dir = str(Path(m.dst).parent)
+        by_dir.setdefault(target_dir, []).append(Path(m.src).name)
+
+    lines: list[str] = ["# Photo Sort Preview", ""]
+    lines.append(f"Root: `{plan.root}`  ")
+    lines.append(
+        f"Photos: {plan.photos}  |  Events: {len(plan.events)}  |  Moves: {len(plan.moves)}"
+    )
+    lines.append("")
+
+    # Show events in chronological order; include events with no moves as
+    # \"already in place\" so the preview mirrors the target tree.
+    for ev in sorted(plan.events, key=lambda e: (e.start, e.name)):
+        files = by_dir.get(ev.dir, [])
+        lines.append(f"## {ev.name}")
+        if files:
+            for fn in sorted(files):
+                lines.append(f"- {fn}")
+        else:
+            lines.append("_(already in place)_")
+        lines.append("")
+
+    # Leftover moves whose target is not a known event (should not happen, but
+    # surface them so nothing is silently dropped from the preview).
+    known_dirs = {ev.dir for ev in plan.events}
+    for target_dir, files in by_dir.items():
+        if target_dir not in known_dirs:
+            lines.append(f"## {Path(target_dir).name} _(unassigned target)_")
+            for fn in sorted(files):
+                lines.append(f"- {fn}")
+            lines.append("")
+
+    if plan.unassigned:
+        lines.append("## Unassigned")
+        for p in plan.unassigned:
+            lines.append(f"- {Path(p).name}")
+        lines.append("")
+
+    return "\n".join(lines)

@@ -2640,6 +2640,11 @@ def photosort_group_cmd(
     include_aux: bool = typer.Option(
         False, "--include-aux", help="Include .aux folders (ignored by default)."
     ),
+    preview: Path | None = typer.Option(
+        None,
+        "--preview",
+        help="Also write a human-readable Markdown preview of the target tree.",
+    ),
 ) -> int:
     """Build a move/copy plan without changing anything on disk (dry-run by design).
 
@@ -2647,7 +2652,7 @@ def photosort_group_cmd(
     places visited (reverse-geocoded with geopy when available).
     """
     from fs_tool.core.photosort.gps import make_geocoder
-    from fs_tool.core.photosort.plan import build_plan
+    from fs_tool.core.photosort.plan import build_plan, render_plan_markdown
 
     geocoder = make_geocoder()
 
@@ -2674,6 +2679,12 @@ def photosort_group_cmd(
         f"max_int={max_interval_days}"
     )
     typer.echo(f"plan written to {out_path}")
+
+    if preview is not None:
+        preview_path = preview
+        preview_path.write_text(render_plan_markdown(plan), encoding="utf-8")
+        typer.echo(f"preview written to {preview_path}")
+
     return EXIT_SUCCESS
 
 

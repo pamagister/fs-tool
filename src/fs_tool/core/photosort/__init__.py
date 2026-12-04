@@ -34,6 +34,7 @@ from .plan import (
     Photo,
     Plan,
     build_plan,
+    render_plan_markdown,
     scan,
 )
 
@@ -57,5 +58,6 @@ __all__ = [
     "place_components_from_gps",
     "format_place_name",
     "build_plan",
+    "render_plan_markdown",
     "apply_plan",
 ]

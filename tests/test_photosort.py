@@ -895,3 +895,82 @@ def test_photos_are_placed_by_date_when_no_gps(tmp_path: Path) -> None:
     assert any("PXL_20260312" in m.src for m in plan.moves if m.reason == "master-window")
     # The Signal leftover goes into a monthly folder.
     assert any("signal-2026-04-01" in m.src for m in plan.moves if m.reason == "monthly")
+
+
+# --------------------------------------------------------------------------- #
+# Markdown preview
+# --------------------------------------------------------------------------- #
+
+
+def test_render_plan_markdown_lists_events_and_files(tmp_path: Path) -> None:
+    from fs_tool.core.photosort.plan import MoveOp, Plan, render_plan_markdown
+
+    plan = Plan(
+        root=str(tmp_path),
+        photos=2,
+        events=[],
+        moves=[
+            MoveOp(
+                src=str(tmp_path / "a.jpg"),
+                dst=str(tmp_path / "2026-01-06 Event A" / "a.jpg"),
+                reason="event",
+            ),
+            MoveOp(
+                src=str(tmp_path / "b.jpg"),
+                dst=str(tmp_path / "2026-01-06 Event A" / "b.jpg"),
+                reason="event",
+            ),
+        ],
+        unassigned=[],
+    )
+    md = render_plan_markdown(plan)
+    assert "## " in md
+    assert "a.jpg" in md
+    assert "b.jpg" in md
+
+
+def test_render_plan_markdown_shows_already_in_place(tmp_path: Path) -> None:
+    from fs_tool.core.photosort.plan import Event, Plan, render_plan_markdown
+
+    plan = Plan(
+        root=str(tmp_path),
+        photos=1,
+        events=[
+            Event(
+                name="2026-01-06 Event A",
+                dir=str(tmp_path / "2026-01-06 Event A"),
+                start="2026-01-06",
+                end="2026-01-06",
+                is_master=True,
+            )
+        ],
+        moves=[],
+        unassigned=[],
+    )
+    md = render_plan_markdown(plan)
+    assert "already in place" in md
+
+
+def test_cli_photosort_group_writes_preview(tmp_path: Path, cli: Any) -> None:
+    _seed_photos(tmp_path)
+    plan_path = tmp_path / "plan.json"
+    preview_path = tmp_path / "preview.md"
+    code, out = run_cli(
+        cli,
+        [
+            "--allow-root",
+            str(tmp_path),
+            "photosort",
+            "group",
+            str(tmp_path),
+            "--out",
+            str(plan_path),
+            "--preview",
+            str(preview_path),
+        ],
+    )
+    assert code == EXIT_SUCCESS
+    assert preview_path.exists()
+    content = preview_path.read_text(encoding="utf-8")
+    assert "## " in content
+    assert "PXL_" in content or "signal-" in content
