@@ -18,6 +18,7 @@ directory trees, and performing controlled file operations.
 ## Documentation
 
 - [Command-line interface](docs/usage/cli.md) — commands, options and exit codes.
+- [Web UI](docs/usage/webui.md) — local, schema-driven browser interface over the CLI.
 - [Configuration](docs/usage/configuration.md) — TOML configuration and allowed roots.
 - [Output formats](docs/usage/output.md) — JSON envelope and human-readable output.
 - [Safety model](docs/usage/safety.md) — access restrictions, symlinks and write protection.
