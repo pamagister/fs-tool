@@ -15,6 +15,7 @@ directory trees, and performing controlled file operations.
 
 ## Documentation
 
+- [Installation](usage/installation.md) — get fs-tool running on a blank Windows or Linux machine (no Python or uv needed).
 - [Command-line interface](usage/cli.md) — commands, options and exit codes.
 - [Web UI](usage/webui.md) — local, schema-driven browser interface over the CLI.
 - [Configuration](usage/configuration.md) — TOML configuration and allowed roots.
@@ -27,6 +28,9 @@ directory trees, and performing controlled file operations.
 - [Funding](funding/funding.md) — how to support the project.
 
 ## Quick start
+
+On a **blank computer** with neither Python nor uv installed, follow the
+step-by-step [installation guide](usage/installation.md) first.
 
 Install the published package and inspect a directory:
 
