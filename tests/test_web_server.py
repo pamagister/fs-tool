@@ -82,3 +82,30 @@ def test_schema_endpoint_lists_commands(server: tuple[int, Path]) -> None:
     paths = {command["path"] for command in schema["commands"]}
     assert "inspect tree" in paths
     assert "write copy" in paths
+
+
+def test_run_endpoint_executes_command(server: tuple[int, Path]) -> None:
+    port, config_path = server
+    root = config_path.parent / "data"
+    root.mkdir()
+    (root / "a.txt").write_text("x", encoding="utf-8")
+
+    status, payload = _post(
+        port,
+        "/api/run",
+        {
+            "command": "inspect tree",
+            "params": {"source": str(root)},
+            "globals": {"allow_root": [str(root)], "format_value": "json"},
+        },
+    )
+    assert status == 200
+    assert payload["exit_code"] == 0
+    assert payload["envelope"]["command"] == "inspect.tree"
+
+
+def test_run_endpoint_rejects_missing_command(server: tuple[int, Path]) -> None:
+    port, _ = server
+    with pytest.raises(urllib.error.HTTPError) as exc:
+        _post(port, "/api/run", {"params": {}})
+    assert exc.value.code == 400

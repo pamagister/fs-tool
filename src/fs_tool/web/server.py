@@ -22,6 +22,7 @@ from urllib.parse import urlparse
 from fs_tool.core.errors import FsToolError
 from fs_tool.web.config_io import config_payload, read_config, update_config
 from fs_tool.web.introspect import build_schema
+from fs_tool.web.runner import run_command
 
 ASSETS_DIR = Path(__file__).resolve().parent / "assets"
 DEFAULT_HOST = "127.0.0.1"
@@ -131,6 +132,28 @@ class RequestHandler(BaseHTTPRequestHandler):
                 self._send_json(self.app.update_config(payload))
             except FsToolError as error:
                 self._send_json({"error": error.message}, error.exit_code)
+            return
+        if route == "/api/run":
+            command_path = payload.get("command")
+            if not isinstance(command_path, str) or not command_path:
+                self._send_json({"error": "missing command"}, HTTPStatus.BAD_REQUEST)
+                return
+            params = payload.get("params") or {}
+            globals_payload = payload.get("globals") or {}
+            if not isinstance(params, dict) or not isinstance(globals_payload, dict):
+                self._send_json(
+                    {"error": "params and globals must be objects"}, HTTPStatus.BAD_REQUEST
+                )
+                return
+            # The server's configuration file is authoritative for allowed roots.
+            if self.app.config_path:
+                globals_payload = {**globals_payload, "config": self.app.config_path}
+            try:
+                self._send_json(run_command(command_path, params, globals_payload))
+            except KeyError as error:
+                self._send_json({"error": str(error)}, HTTPStatus.BAD_REQUEST)
+            except Exception as error:  # pragma: no cover - defensive boundary
+                self._send_json({"error": str(error)}, HTTPStatus.INTERNAL_SERVER_ERROR)
             return
         self._send_json({"error": "not found"}, HTTPStatus.NOT_FOUND)
 
