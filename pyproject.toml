@@ -39,6 +39,7 @@ docs = [
 
 [project.scripts]
 fs-tool = "fs_tool.cli:main"
+fs-tool-gui = "fs_tool.cli:gui_main"
 
 [build-system]
 requires = ["setuptools>=68", "setuptools-scm>=8", "wheel"]
@@ -105,6 +106,9 @@ where = ["src"]
     "res/example_filesystem_unstructured/Urlaub/Radtouren/SingletrailDresdenerHeide.gpx",
     "res/example_filesystem_unstructured/Urlaub/Radtouren/StauseeInDerDresdnerHeide.gpx",
 ]
+
+[tool.setuptools.package-data]
+"fs_tool.web" = ["assets/*"]
 
 [tool.ruff]
 line-length = 100

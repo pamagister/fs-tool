@@ -1267,6 +1267,35 @@ def capabilities_cmd(ctx: typer.Context) -> int:
     return EXIT_SUCCESS
 
 
+@app.command(name="gui")
+def gui_cmd(
+    ctx: typer.Context,
+    host: str = typer.Option("127.0.0.1", "--host", help="Interface to bind (default: 127.0.0.1)."),
+    port: int = typer.Option(8765, "--port", help="Port to listen on (default: 8765)."),
+    open_browser: bool = typer.Option(
+        True,
+        "--open-browser/--no-open-browser",
+        help="Open the UI in the default browser on start.",
+    ),
+) -> int:
+    """Start the local web UI (does not emit a JSON envelope).
+
+    The server binds to the loopback interface by default and serves a
+    generic interface over the CLI. Global options such as ``--config``
+    select the configuration file used for allowed and write roots.
+
+    Example: ``fs-tool gui --port 8080``.
+    """
+    from fs_tool.web.server import run_server
+
+    return run_server(
+        host=host,
+        port=port,
+        open_browser=open_browser,
+        config_path=ctx.obj.config,
+    )
+
+
 def _emit_setup_error(ctx: typer.Context, message: str) -> int:
     """Emit an invalid setup invocation in the selected output format."""
     if ctx.obj.output_format == "plain":
@@ -2458,6 +2487,13 @@ def _show_config_from_args(args: list[str]) -> int:
         )
     )
     return EXIT_SUCCESS
+
+
+def gui_main() -> int:
+    """Console-script entry point for the web UI (``fs-tool-gui``)."""
+    from fs_tool.web.server import run_server
+
+    return run_server()
 
 
 def main(argv: list[str] | None = None) -> int:

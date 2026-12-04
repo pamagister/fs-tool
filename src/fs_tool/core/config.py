@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import os
 import tomllib
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -176,6 +177,58 @@ def load_config(
         allow_manipulate_originals=allow_manipulate,
         config_path=path,
     )
+
+
+def _toml_string(value: str) -> str:
+    """Return ``value`` as a TOML basic string literal."""
+    escaped = value.replace("\\", "\\\\").replace('"', '\\"')
+    return f'"{escaped}"'
+
+
+def _toml_string_array(values: Iterable[str]) -> str:
+    """Return ``values`` as a TOML array of basic strings."""
+    return "[" + ", ".join(_toml_string(value) for value in values) + "]"
+
+
+def write_config(
+    allowed_roots: Sequence[Path],
+    write_roots: Sequence[Path] | None = None,
+    allow_manipulate_originals: bool = False,
+    config_path: str | Path | None = None,
+) -> Path:
+    """Persist the fs-tool configuration to TOML and return the path.
+
+    Only the known ``fs-tool`` keys are written. The file is replaced
+    atomically (temporary file in the same directory) so a failed write
+    never leaves a truncated configuration behind. Paths are normalized
+    before serialization. Callers are responsible for validating that
+    ``write_roots`` lie within ``allowed_roots`` (see
+    :func:`fs_tool.web.config_io.update_config`).
+    """
+    from fs_tool.core.filesystem import normalize_path
+
+    path = Path(config_path) if config_path is not None else _default_config_path()
+    normalized_allowed = [normalize_path(root) for root in allowed_roots]
+    normalized_write = (
+        [normalize_path(root) for root in write_roots]
+        if write_roots is not None
+        else list(normalized_allowed)
+    )
+
+    lines = [
+        "[fs-tool]",
+        f"allowed_roots = {_toml_string_array(str(root) for root in normalized_allowed)}",
+        f"write_roots = {_toml_string_array(str(root) for root in normalized_write)}",
+        f"allow_manipulate_originals = {'true' if allow_manipulate_originals else 'false'}",
+        "",
+    ]
+    content = "\n".join(lines)
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp_path = path.with_name(f".{path.name}.tmp")
+    temp_path.write_text(content, encoding="utf-8")
+    os.replace(temp_path, path)
+    return path
 
 
 def _os_config_hint() -> str:
