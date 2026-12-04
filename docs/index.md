@@ -66,12 +66,12 @@ Capture date priority: EXIF ``DateTimeOriginal`` > filename > file mtime.
 **Location-based clustering.**  GPS coordinates are read from EXIF by default.  A jump in GPS distance
 beyond ``--master-gps-dist`` starts a new event folder — but only if the current cluster already spans
 at least ``--min-interval`` days (default: 3).  A cluster may span at most ``--max-interval`` days
-(default: 14).  The last known GPS position is persisted across photos without GPS, so a run of
+(default: 16, two weeks plus a weekend).  The last known GPS position is persisted across photos without GPS, so a run of
 no-GPS photos does not break the location chain.  This guarantees temporal cohesion: photos are never
 sorted purely by place; a GPS break merely marks where a new folder may begin.  Photos without GPS fall
 back to date-based placement in existing event windows or monthly folders.
 
-The defaults (``--master-gap 1`` / ``--min-interval 3`` / ``--max-interval 14``) were tuned against the
+The defaults (``--master-gap 1`` / ``--min-interval 3`` / ``--max-interval 16``) were tuned against the
 hand-maintained ``2026/`` library: treating those already-sorted photos as a flat, unsorted root and
 re-clustering them reproduces the original folder grouping with ~52% exact date-prefix accuracy (up from
 ~27% with the previous defaults) while keeping ~82% group purity and the folder count close to the

@@ -2632,7 +2632,7 @@ def photosort_group_cmd(
         help="Min days a cluster must span before a GPS jump may split it.",
     ),
     max_interval_days: int = typer.Option(
-        14,
+        16,
         "--max-interval",
         min=0,
         help="Max days a cluster may span (hard cap).",

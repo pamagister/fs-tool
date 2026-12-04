@@ -286,7 +286,7 @@ def test_build_plan_defaults_match_constants() -> None:
     assert DEFAULT_MASTER_MAX_SPAN == 14
     assert DEFAULT_MASTER_GPS_DIST == 100
     assert DEFAULT_MIN_INTERVAL_DAYS == 3
-    assert DEFAULT_MAX_INTERVAL_DAYS == 14
+    assert DEFAULT_MAX_INTERVAL_DAYS == 16
 
 
 # --------------------------------------------------------------------------- #
