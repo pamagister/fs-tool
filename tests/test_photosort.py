@@ -683,6 +683,44 @@ def test_format_place_name_no_parts_returns_none() -> None:
     assert format_place_name([], [], None) is None
 
 
+def test_format_place_name_falls_back_to_region_when_city_missing() -> None:
+    """Desert / remote photos have no city but do have region + country."""
+    from fs_tool.core.photosort.gps import format_place_name
+
+    # No city, but region and country are present -> use them (never "None").
+    assert format_place_name([], ["Al-Dschiza"], "Ägypten") == "Al-Dschiza - Ägypten"
+    # Only country available.
+    assert format_place_name([], [], "Ägypten") == "Ägypten"
+    # Defensive: None entries in the lists are filtered out.
+    assert format_place_name([None], [None], None) is None
+
+
+def test_cluster_uses_region_when_city_missing(tmp_path: Path) -> None:
+    """A cluster whose photos only resolve to region + country is named by them."""
+    from fs_tool.core.photosort.plan import cluster_all_photos
+
+    geocoder = _MockGeocoder({(29.18, 29.60): {"region": "Al-Dschiza", "country": "Ägypten"}})
+    root = tmp_path
+    p1 = _make_photo(root / "PXL_20260208_080000.jpg", datetime(2026, 2, 8, 8, 0), 29.18, 29.60)
+    p2 = _make_photo(root / "PXL_20260208_090000.jpg", datetime(2026, 2, 8, 9, 0), 29.18, 29.60)
+
+    events, _ = cluster_all_photos(
+        root,
+        [p1, p2],
+        gap_days=1,
+        max_span=14,
+        gps_dist_km=100,
+        min_interval_days=3,
+        max_interval_days=14,
+        geocoder=geocoder,
+    )
+
+    assert len(events) == 1
+    assert "Al-Dschiza - Ägypten" in events[0].name
+    assert "None" not in events[0].name
+    assert PLACEHOLDER not in events[0].name
+
+
 # --------------------------------------------------------------------------- #
 # Place components from GPS (mock geocoder)
 # --------------------------------------------------------------------------- #
@@ -726,6 +764,90 @@ def test_place_components_from_gps_no_geocoder() -> None:
     from fs_tool.core.photosort.gps import place_components_from_gps
 
     assert place_components_from_gps(40.93, 9.50, None) is None
+
+
+# --------------------------------------------------------------------------- #
+# Cached / throttled geocoder wrapper
+# --------------------------------------------------------------------------- #
+
+
+class _CountingGeocoder:
+    """Fake inner geocoder that records calls and returns a fixed address."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[float, float]] = []
+
+    def reverse(self, query, language="de", exactly_one=True):
+        self.calls.append(query)
+
+        class _Loc:
+            def __init__(self, q):
+                self.raw = {
+                    "address": {"city": f"city_{q[0]}_{q[1]}", "state": "R", "country": "X"}
+                }
+
+        return _Loc(query)
+
+
+def test_geocoder_region_cache_reuses_within_radius(tmp_path: Path, monkeypatch) -> None:
+    import fs_tool.core.photosort.gps as gpsmod
+
+    monkeypatch.setattr(gpsmod.time, "sleep", lambda _s: None)
+    inner = _CountingGeocoder()
+    geo = gpsmod._CachedThrottledGeocoder(
+        inner, tmp_path / "geo.json", radius_km=5.0, min_interval=0
+    )
+
+    r1 = geo.reverse((48.0, 12.0))
+    # ~1 km north: within the 5 km region -> cached, no new network call.
+    r2 = geo.reverse((48.009, 12.0))
+    assert len(inner.calls) == 1
+    assert r1.raw == r2.raw
+
+    # ~11 km north: outside the region -> a second lookup happens.
+    geo.reverse((48.1, 12.0))
+    assert len(inner.calls) == 2
+
+
+def test_geocoder_persists_regions_to_disk(tmp_path: Path, monkeypatch) -> None:
+    import fs_tool.core.photosort.gps as gpsmod
+
+    monkeypatch.setattr(gpsmod.time, "sleep", lambda _s: None)
+    cache = tmp_path / "geo.json"
+
+    inner1 = _CountingGeocoder()
+    gpsmod._CachedThrottledGeocoder(inner1, cache, min_interval=0).reverse((48.0, 12.0))
+    assert cache.exists()
+    # Human-readable (indented) JSON, not a single line.
+    assert "\n" in cache.read_text(encoding="utf-8")
+
+    # A fresh wrapper loads the region from disk -> no new network call.
+    inner2 = _CountingGeocoder()
+    geo2 = gpsmod._CachedThrottledGeocoder(inner2, cache, min_interval=0)
+    result = geo2.reverse((48.0, 12.0))
+    assert len(inner2.calls) == 0
+    assert result is not None and result.raw["address"]["city"].startswith("city_")
+
+
+def test_geocoder_retries_then_returns_none(tmp_path: Path, monkeypatch) -> None:
+    import fs_tool.core.photosort.gps as gpsmod
+
+    monkeypatch.setattr(gpsmod.time, "sleep", lambda _s: None)
+
+    class _FailGeocoder:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def reverse(self, *args, **kwargs):
+            self.calls += 1
+            raise RuntimeError("boom")
+
+    inner = _FailGeocoder()
+    geo = gpsmod._CachedThrottledGeocoder(inner, tmp_path / "geo.json", min_interval=0, retries=3)
+    assert geo.reverse((48.0, 12.0)) is None
+    assert inner.calls == 3
+    # Failed lookups are not persisted.
+    assert not (tmp_path / "geo.json").exists()
 
 
 # --------------------------------------------------------------------------- #

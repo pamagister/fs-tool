@@ -11,7 +11,9 @@ installed or not configured.
 
 from __future__ import annotations
 
+import json
 import math
+import time
 import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -140,7 +142,106 @@ def nearest_gpx_point(
 # Reverse geocoding -> place name components
 # --------------------------------------------------------------------------- #
 
+# Exact-coordinate cache precision (~1.1 km) for the per-run fast path in
+# ``place_components_from_gps``.  City/region naming does not need finer
+# resolution.
+_GEO_CACHE_PRECISION = 2
+# A new photo only triggers a geocoder lookup when it lies farther than this
+# radius from every already-geocoded location.  Photos taken metres apart (the
+# common case) reuse the cached region, which keeps the number of network
+# requests low and the dry-run fast.
+_GEO_REGION_RADIUS_KM = 5.0
+# Nominatim's usage policy allows at most 1 request/second; stay just above it.
+_GEO_MIN_INTERVAL_S = 1.1
+_GEO_RETRIES = 3
+_GEO_CACHE_PATH = Path.home() / ".cache" / "fs-tool" / "photosort-geo.json"
+
 _geo_cache: dict[tuple[float, float], dict[str, str | None] | None] = {}
+
+
+class _CachedLocation:
+    """Minimal stand-in for a geopy location, rebuilt from cached raw JSON."""
+
+    def __init__(self, raw: dict[str, Any]) -> None:
+        self.raw = raw
+
+
+class _CachedThrottledGeocoder:
+    """Wrap a geocoder with a radius-based region cache, rate limiting, retries.
+
+    Only the *real* geocoder (created by :func:`make_geocoder`) is wrapped, so
+    tests that inject a mock geocoder never touch the network, the throttle or
+    the disk cache.
+
+    A lookup is only performed when the requested position is farther than
+    ``radius_km`` from every previously geocoded location; otherwise the cached
+    region is reused.  Successful regions are persisted to ``cache_path`` so
+    repeated dry-runs are fast.  Failed lookups are not persisted and are
+    retried on the next run.
+    """
+
+    def __init__(
+        self,
+        inner: Any,
+        cache_path: Path,
+        radius_km: float = _GEO_REGION_RADIUS_KM,
+        min_interval: float = _GEO_MIN_INTERVAL_S,
+        retries: int = _GEO_RETRIES,
+    ) -> None:
+        self._inner = inner
+        self._cache_path = cache_path
+        self._radius_km = radius_km
+        self._min_interval = min_interval
+        self._retries = retries
+        self._last_request = 0.0
+        self._regions: list[dict[str, Any]] = self._load()
+
+    def _load(self) -> list[dict[str, Any]]:
+        try:
+            raw = json.loads(self._cache_path.read_text(encoding="utf-8"))
+            if isinstance(raw, list):
+                return [r for r in raw if isinstance(r, dict) and "lat" in r and "lon" in r]
+        except (OSError, ValueError):
+            pass
+        return []
+
+    def _save(self) -> None:
+        try:
+            self._cache_path.parent.mkdir(parents=True, exist_ok=True)
+            self._cache_path.write_text(
+                json.dumps(self._regions, ensure_ascii=False, indent=2), encoding="utf-8"
+            )
+        except OSError:
+            pass
+
+    def _cached_region(self, lat: float, lon: float) -> dict[str, Any] | None:
+        for region in self._regions:
+            if haversine_km((lat, lon), (region["lat"], region["lon"])) <= self._radius_km:
+                return region
+        return None
+
+    def reverse(self, query: Any, language: str = "de", exactly_one: bool = True) -> Any:
+        lat, lon = query
+        region = self._cached_region(lat, lon)
+        if region is not None:
+            return _CachedLocation(region.get("raw", {}) or {})
+        for attempt in range(self._retries):
+            wait = self._min_interval - (time.monotonic() - self._last_request)
+            if wait > 0:
+                time.sleep(wait)
+            try:
+                result = self._inner.reverse(query, language=language, exactly_one=exactly_one)
+            except Exception:
+                result = None
+            self._last_request = time.monotonic()
+            if result is not None:
+                raw = getattr(result, "raw", {}) or {}
+                self._regions.append({"lat": lat, "lon": lon, "raw": raw})
+                self._save()
+                return result
+            if attempt < self._retries - 1:
+                time.sleep(2**attempt)
+        return None
 
 
 def place_components_from_gps(
@@ -150,15 +251,18 @@ def place_components_from_gps(
 ) -> dict[str, str | None] | None:
     """Reverse-geocode a position to ``{"city", "region", "country"}`` components.
 
-    Results are cached (rounded to ~11 m precision) so that many photos taken
-    at the same spot do not trigger repeated network lookups.
+    Results are cached per run (exact coordinates, rounded to ~1.1 km) so that
+    many photos taken at the same spot do not trigger repeated lookups.  The
+    real geocoder additionally applies a 10 km region cache, rate limiting and a
+    persistent disk cache (see :class:`_CachedThrottledGeocoder`); mock geocoders
+    used in tests bypass all of that.
 
     Returns ``None`` when no geocoder is configured or the lookup fails.
     Country ``Deutschland`` is flagged so callers can omit it.
     """
     if geocoder is None:
         return None
-    key = (round(lat, 4), round(lon, 4))
+    key = (round(lat, _GEO_CACHE_PRECISION), round(lon, _GEO_CACHE_PRECISION))
     if key in _geo_cache:
         return _geo_cache[key]
     try:
@@ -207,10 +311,17 @@ def format_place_name(
 
 
 def make_geocoder() -> Any:
-    """Create a geopy Nominatim geocoder, or return None if geopy is missing."""
+    """Create a rate-limited, region-cached Nominatim geocoder.
+
+    Returns ``None`` if geopy is missing.  The real geocoder is wrapped so that
+    lookups are throttled to Nominatim's 1 req/s policy, cached per 5 km region
+    and persisted to disk; this prevents the IP blocks that occur when thousands
+    of photos are geocoded in a single dry-run.
+    """
     try:
         from geopy.geocoders import Nominatim
 
-        return Nominatim(user_agent="fs-tool-photosort")
+        inner = Nominatim(user_agent="fs-tool-photosort")
+        return _CachedThrottledGeocoder(inner, _GEO_CACHE_PATH)
     except Exception:
         return None
