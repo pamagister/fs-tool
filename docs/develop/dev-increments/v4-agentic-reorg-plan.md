@@ -384,7 +384,7 @@ a hidden delete fallback.
 - Read `AGENTS.md` and `docs/develop/architecture.md` before changing core code.
 - Keep `schema_version` at `1`; add new result fields only as additive, backward-compatible fields.
 - Do not stage or modify the pre-existing untracked files: `.idea/fs-tool-cli.iml`,
-  `.idea/runConfigurations/`, `.idea/vcs.xml`, `report_cli.md`, `report_cli_compact.md`,
+  `.idea/runConfigurations/`, `.idea/vcs.xml`, `report_cli_compact.md`,
   `report_cli_comparison.md`.
 - Use one coherent commit per work package, including the plan checkbox update in that commit.
 - Run the relevant focused tests before each commit and the full quality gates at the phase boundary.

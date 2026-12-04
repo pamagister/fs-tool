@@ -64,7 +64,6 @@ The following files existed before this mission and must not be staged, modified
 - `.idea/fs-tool-cli.iml`
 - `.idea/runConfigurations/`
 - `.idea/vcs.xml`
-- `report_cli.md`
 - `report_cli_compact.md`
 - `report_cli_comparison.md`
 
