@@ -2587,42 +2587,33 @@ def photosort_group_cmd(
         100,
         "--master-gps-dist",
         min=0,
-        help="Split loose-master cluster when GPS distance exceeds N km (0 disables).",
+        help="Split cluster when GPS distance exceeds N km (0 disables).",
     ),
     min_interval_days: int = typer.Option(
         2,
         "--min-interval",
         min=0,
-        help="Min days a loose-master event must span before a GPS jump may split it.",
+        help="Min days a cluster must span before a GPS jump may split it.",
     ),
     max_interval_days: int = typer.Option(
         24,
         "--max-interval",
         min=0,
-        help="Max days a loose-master event may span (hard cap).",
-    ),
-    gpx: Path | None = typer.Option(
-        None,
-        "--gpx",
-        help="Optional GPX track file; interpolates locations for photos without EXIF GPS.",
-    ),
-    geocode: bool = typer.Option(
-        False,
-        "--geocode/--no-geocode",
-        help="Reverse-geocode GPS positions to place names (needs geopy + network).",
+        help="Max days a cluster may span (hard cap).",
     ),
     include_aux: bool = typer.Option(
         False, "--include-aux", help="Include .aux folders (ignored by default)."
     ),
 ) -> int:
-    """Build a move/copy plan without changing anything on disk (dry-run by design)."""
+    """Build a move/copy plan without changing anything on disk (dry-run by design).
+
+    GPS coordinates are read from EXIF by default.  Clusters are named from the
+    places visited (reverse-geocoded with geopy when available).
+    """
+    from fs_tool.core.photosort.gps import make_geocoder
     from fs_tool.core.photosort.plan import build_plan
 
-    geocoder = None
-    if geocode:
-        from fs_tool.core.photosort.gps import make_geocoder
-
-        geocoder = make_geocoder()
+    geocoder = make_geocoder()
 
     validated_root = validate_path(root, tuple(ctx.obj.allow_root))
     plan = build_plan(
@@ -2634,7 +2625,6 @@ def photosort_group_cmd(
         master_gps_dist=master_gps_dist,
         min_interval_days=min_interval_days,
         max_interval_days=max_interval_days,
-        gpx_path=gpx,
         geocoder=geocoder,
     )
 
@@ -2645,7 +2635,7 @@ def photosort_group_cmd(
         f"moves={len(plan.moves)} unassigned={len(plan.unassigned)} "
         f"gap={master_gap} max_span={master_max_span} "
         f"gps_dist={master_gps_dist} min_int={min_interval_days} "
-        f"max_int={max_interval_days} gpx={bool(gpx)} geocode={bool(geocoder)}"
+        f"max_int={max_interval_days}"
     )
     typer.echo(f"plan written to {out_path}")
     return EXIT_SUCCESS

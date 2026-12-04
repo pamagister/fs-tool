@@ -118,6 +118,8 @@ name = "fs-tool-cli"
 source = { editable = "." }
 dependencies = [
     { name = "click" },
+    { name = "geopy" },
+    { name = "pillow" },
     { name = "platformdirs" },
     { name = "typer" },
 ]
@@ -131,9 +133,6 @@ image = [
 ]
 metadata = [
     { name = "pypdf" },
-]
-photosort = [
-    { name = "geopy" },
 ]
 
 [package.dev-dependencies]
@@ -154,15 +153,16 @@ docs = [
 [package.metadata]
 requires-dist = [
     { name = "click", specifier = ">=8.1,<8.2" },
-    { name = "geopy", marker = "extra == 'photosort'", specifier = ">=2.0,<3" },
+    { name = "geopy", specifier = ">=2.0,<3" },
     { name = "numpy", marker = "extra == 'image'", specifier = ">=1.26" },
     { name = "onnxruntime", marker = "extra == 'image'", specifier = ">=1.18" },
+    { name = "pillow", specifier = ">=10" },
     { name = "pillow", marker = "extra == 'image'", specifier = ">=10" },
     { name = "platformdirs", specifier = ">=4.3.8" },
     { name = "pypdf", marker = "extra == 'metadata'", specifier = ">=5,<6" },
     { name = "typer", specifier = ">=0.12,<0.13" },
 ]
-provides-extras = ["metadata", "image", "photosort"]
+provides-extras = ["metadata", "image"]
 
 [package.metadata.requires-dev]
 dev = [

@@ -873,48 +873,6 @@ def test_cluster_max_interval_hard_cap(tmp_path: Path) -> None:
 # --------------------------------------------------------------------------- #
 
 
-def test_build_plan_with_gpx_uses_gpx_for_missing_exif_gps(tmp_path: Path) -> None:
-    from fs_tool.core.photosort.plan import build_plan
-
-    gpx = _write_gpx(
-        tmp_path,
-        [
-            ("2026-10-14T08:00:00Z", 40.93, 9.50),
-            ("2026-10-14T12:00:00Z", 40.92, 9.49),
-        ],
-    )
-    geocoder = _MockGeocoder(
-        {
-            (40.93, 9.50): {"city": "Olbia", "region": "Sardinien", "country": "Italien"},
-            (40.92, 9.49): {"city": "Alghero", "region": "Sardinien", "country": "Italien"},
-        }
-    )
-
-    camera = tmp_path / "Camera"
-    camera.mkdir()
-    (camera / "2026-03-10 Existing Event").mkdir()
-    # No EXIF GPS -> GPX provides location.
-    (camera / "PXL_20261014_080000.jpg").write_bytes(b"\xff\xd8\xff")
-    (camera / "PXL_20261014_120000.jpg").write_bytes(b"\xff\xd8\xff")
-
-    plan = build_plan(
-        tmp_path,
-        gpx_path=gpx,
-        geocoder=geocoder,
-        master_gps_dist=100,
-        min_interval_days=2,
-        max_interval_days=24,
-    )
-
-    assert plan.photos == 2
-    master_events = [e for e in plan.events if e.is_master]
-    assert len(master_events) >= 1
-    # Both photos in the same cluster (same day, close together, < min_interval)
-    sardinia_events = [e for e in master_events if "Sardinien" in e.name]
-    assert len(sardinia_events) == 1
-    assert "Olbia Alghero" in sardinia_events[0].name
-
-
 def test_photos_are_placed_by_date_when_no_gps(tmp_path: Path) -> None:
     """Photos without GPS fall back to date-based monthly/event windows."""
     from fs_tool.core.photosort.plan import build_plan

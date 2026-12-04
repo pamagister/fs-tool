@@ -140,6 +140,8 @@ def nearest_gpx_point(
 # Reverse geocoding -> place name components
 # --------------------------------------------------------------------------- #
 
+_geo_cache: dict[tuple[float, float], dict[str, str | None] | None] = {}
+
 
 def place_components_from_gps(
     lat: float,
@@ -148,16 +150,24 @@ def place_components_from_gps(
 ) -> dict[str, str | None] | None:
     """Reverse-geocode a position to ``{"city", "region", "country"}`` components.
 
+    Results are cached (rounded to ~11 m precision) so that many photos taken
+    at the same spot do not trigger repeated network lookups.
+
     Returns ``None`` when no geocoder is configured or the lookup fails.
     Country ``Deutschland`` is flagged so callers can omit it.
     """
     if geocoder is None:
         return None
+    key = (round(lat, 4), round(lon, 4))
+    if key in _geo_cache:
+        return _geo_cache[key]
     try:
         location = geocoder.reverse((lat, lon), language="de", exactly_one=True)
     except Exception:
+        _geo_cache[key] = None
         return None
     if not location:
+        _geo_cache[key] = None
         return None
     raw = getattr(location, "raw", {}) or {}
     addr = raw.get("address", {}) if isinstance(raw, dict) else {}
@@ -170,7 +180,9 @@ def place_components_from_gps(
     )
     region = addr.get("state") or addr.get("region") or addr.get("county")
     country = addr.get("country")
-    return {"city": city, "region": region, "country": country}
+    result = {"city": city, "region": region, "country": country}
+    _geo_cache[key] = result
+    return result
 
 
 def format_place_name(
@@ -197,7 +209,7 @@ def format_place_name(
 def make_geocoder() -> Any:
     """Create a geopy Nominatim geocoder, or return None if geopy is missing."""
     try:
-        from geopy.geocoders import Nominatim  # type: ignore[import-not-found]
+        from geopy.geocoders import Nominatim
 
         return Nominatim(user_agent="fs-tool-photosort")
     except Exception:

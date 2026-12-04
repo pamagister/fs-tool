@@ -26,8 +26,6 @@ from fs_tool.core.photosort.gps import (
     format_place_name,
     gps_from_exif,
     haversine_km,
-    nearest_gpx_point,
-    parse_gpx_points,
     place_components_from_gps,
 )
 
@@ -237,23 +235,18 @@ def _cluster_name(start_date: str, places: tuple[list[str], list[str], str | Non
     return f"{start_date} {PLACEHOLDER}"
 
 
-def cluster_loose_master(
-    root: Path,
-    photos: list[Photo],
-    master_source: str,
-    existing: list[Event],
+def _cluster_items(
+    items: list[tuple[datetime, Photo]],
+    target_root: Path,
     gap_days: int,
     max_span: int,
     gps_dist_km: float,
     min_interval_days: int,
     max_interval_days: int,
-    gpx_points: list[tuple[datetime, float, float]],
     geocoder: Any,
+    reason_prefix: str,
 ) -> tuple[list[Event], dict[str, tuple[str, str]]]:
-    """Cluster loose master images into placeholder events.
-
-    Returns (new_events, loose_map) where loose_map maps a loose photo path to
-    (target_dir, reason).
+    """Cluster a sorted list of ``(datetime, Photo)`` items into events.
 
     Splitting rules (a new cluster starts when *any* condition holds, but a
     GPS jump only splits if the current cluster already spans at least
@@ -261,32 +254,13 @@ def cluster_loose_master(
     blip):
       * time gap between consecutive photos > ``gap_days``
       * cluster duration from its start > ``max_interval_days`` (hard cap)
-      * GPS distance between consecutive photos > ``gps_dist_km`` (location marker)
+      * GPS distance between consecutive photos > ``gps_dist_km`` (location marker,
+        only when both photos have GPS)
+
+    Returns (new_events, cluster_map) where cluster_map maps a photo path to
+    (target_dir, reason).
     """
-    if not master_source:
-        return [], {}
-    mroot = root / master_source
-    loose = [p for p in photos if p.source == master_source and Path(p.path).parent == mroot]
-    loose_map: dict[str, tuple[str, str]] = {}
-    remaining: list[Photo] = []
-    for p in loose:
-        matches = [e for e in existing if e.start <= p.date <= e.end]
-        if matches:
-            loose_map[p.path] = (_narrowest(matches).dir, "master-window")
-        else:
-            remaining.append(p)
-
-    # Attach GPX locations to photos that lack embedded EXIF GPS.
-    for p in remaining:
-        if p.lat is None or p.lon is None:
-            pt = nearest_gpx_point(p.dt, gpx_points)
-            if pt:
-                _pt_lat, _pt_lon = pt
-                p.lat, p.lon = _pt_lat, _pt_lon
-
-    items = [(p.dt, p) for p in remaining]
-    items.sort(key=lambda t: (t[0], t[1].path))
-
+    cluster_map: dict[str, tuple[str, str]] = {}
     clusters: list[list[tuple[datetime, Photo]]] = []
     cur: list[tuple[datetime, Photo]] = []
     prev_dt: datetime | None = None
@@ -297,13 +271,10 @@ def cluster_loose_master(
         split = False
         p_lat, p_lon = p.lat, p.lon
         if cur:
-            # Hard cap: cluster may not exceed max_interval_days from its start.
             if cluster_start_dt is not None and (dt - cluster_start_dt).days > max_interval_days:
                 split = True
-            # Gap between consecutive photos.
             if prev_dt is not None and (dt - prev_dt).days > gap_days:
                 split = True
-            # GPS jump as location marker, but only after min_interval_days.
             if (
                 gps_dist_km
                 and p_lat is not None
@@ -330,11 +301,94 @@ def cluster_loose_master(
         start, end = cl[0][1].date, cl[-1][1].date
         places = _collect_places(cl, geocoder)
         name = _cluster_name(start, places)
-        d = mroot / name
+        d = target_root / name
         new_events.append(Event(name, str(d), start, end, True, places=list(places[0])))
         for _dt, p in cl:
-            loose_map[p.path] = (str(d), "master-loose")
+            cluster_map[p.path] = (str(d), reason_prefix)
+    return new_events, cluster_map
+
+
+def cluster_loose_master(
+    root: Path,
+    photos: list[Photo],
+    master_source: str,
+    existing: list[Event],
+    gap_days: int,
+    max_span: int,
+    gps_dist_km: float,
+    min_interval_days: int,
+    max_interval_days: int,
+    gpx_points: list[tuple[datetime, float, float]],
+    geocoder: Any,
+) -> tuple[list[Event], dict[str, tuple[str, str]]]:
+    """Cluster loose master images into placeholder events.
+
+    Returns (new_events, loose_map) where loose_map maps a loose photo path to
+    (target_dir, reason).
+    """
+    if not master_source:
+        return [], {}
+    mroot = root / master_source
+    loose = [p for p in photos if p.source == master_source and Path(p.path).parent == mroot]
+    loose_map: dict[str, tuple[str, str]] = {}
+    remaining: list[Photo] = []
+    for p in loose:
+        matches = [e for e in existing if e.start <= p.date <= e.end]
+        if matches:
+            loose_map[p.path] = (_narrowest(matches).dir, "master-window")
+        else:
+            remaining.append(p)
+
+    items = [(p.dt, p) for p in remaining]
+    items.sort(key=lambda t: (t[0], t[1].path))
+
+    new_events, cluster_map = _cluster_items(
+        items,
+        mroot,
+        gap_days,
+        max_span,
+        gps_dist_km,
+        min_interval_days,
+        max_interval_days,
+        geocoder,
+        "master-loose",
+    )
+    loose_map.update(cluster_map)
     return new_events, loose_map
+
+
+def cluster_all_photos(
+    root: Path,
+    photos: list[Photo],
+    gap_days: int,
+    max_span: int,
+    gps_dist_km: float,
+    min_interval_days: int,
+    max_interval_days: int,
+    geocoder: Any,
+) -> tuple[list[Event], dict[str, tuple[str, str]]]:
+    """Cluster *all* photos (ignoring source) into place-based event folders.
+
+    Used when there is no date-prefixed master folder.  Photos are sorted by
+    capture date and clustered by time gap, max span and GPS jump.  Photos
+    without GPS simply join the current cluster when their date fits; they do
+    not trigger a GPS split.
+
+    Returns (new_events, cluster_map).
+    """
+    items = [(p.dt, p) for p in photos]
+    items.sort(key=lambda t: (t[0], t[1].path))
+    return _cluster_items(
+        items,
+        root,
+        gap_days,
+        max_span,
+        gps_dist_km,
+        min_interval_days,
+        max_interval_days,
+        geocoder,
+        "event",
+    )
 
 
 def assign_secondary(
@@ -394,69 +448,93 @@ def build_plan(
     master_gps_dist: float = DEFAULT_MASTER_GPS_DIST,
     min_interval_days: int = DEFAULT_MIN_INTERVAL_DAYS,
     max_interval_days: int = DEFAULT_MAX_INTERVAL_DAYS,
-    gpx_path: Path | None = None,
     geocoder: Any = None,
 ) -> Plan:
     """Build a move/copy plan for all photos under ``root``.
 
     The plan is a pure description; nothing on disk is changed.
+
+    When a date-prefixed master folder exists (e.g. ``Camera/2026-03-10 ...``),
+    that master's event windows drive the placement.  Otherwise *all* photos
+    (regardless of source) are clustered together by capture date and GPS
+    location into place-named event folders.
     """
     photos = scan(root, ignore_aux=ignore_aux)
     master_source, existing = derive_master_events(root, photos, ignore_aux=ignore_aux)
 
-    gpx_points = parse_gpx_points(gpx_path) if gpx_path else []
-
-    new_events, loose_map = cluster_loose_master(
-        root,
-        photos,
-        master_source,
-        existing,
-        master_gap,
-        master_max_span,
-        master_gps_dist,
-        min_interval_days,
-        max_interval_days,
-        gpx_points,
-        geocoder,
-    )
-    signal_events = existing + new_events
-    assignment, unassigned = assign_secondary(photos, master_source, signal_events)
-    m_events = monthly_events(root, unassigned, monthly_parent)
-    all_events = existing + new_events + m_events
-
     plan = Plan(root=str(root), photos=len(photos))
-    plan.events = all_events
-
     used: set[str] = set()
     moves: list[MoveOp] = []
 
-    # 1) Loose master images -> existing event or new placeholder cluster.
-    for p in photos:
-        if p.source == master_source and Path(p.path).parent == root / master_source:
-            tgt = loose_map.get(p.path)
+    if master_source:
+        # --- Master folder exists: existing windows + loose master clustering ---
+        new_events, loose_map = cluster_loose_master(
+            root,
+            photos,
+            master_source,
+            existing,
+            master_gap,
+            master_max_span,
+            master_gps_dist,
+            min_interval_days,
+            max_interval_days,
+            [],
+            geocoder,
+        )
+        signal_events = existing + new_events
+        assignment, unassigned = assign_secondary(photos, master_source, signal_events)
+        m_events = monthly_events(root, unassigned, monthly_parent)
+        plan.events = existing + new_events + m_events
+
+        # 1) Loose master images -> existing event or new cluster.
+        for p in photos:
+            if p.source == master_source and Path(p.path).parent == root / master_source:
+                tgt = loose_map.get(p.path)
+                if tgt is None:
+                    plan.unassigned.append(p.path)
+                    continue
+                if Path(p.path).parent == Path(tgt[0]):
+                    continue  # already in place (idempotent re-run)
+                moves.append(_make_move(p.path, tgt[0], tgt[1], used))
+
+        # 2) Secondary images -> event window or monthly folder.
+        for p in photos:
+            if p.source == master_source:
+                continue
+            target_dir = assignment.get(p.path)
+            reason = "event-window"
+            if target_dir is None:
+                ev = next((e for e in m_events if e.name == p.date[:7]), None)
+                if ev is None:
+                    plan.unassigned.append(p.path)
+                    continue
+                target_dir = ev.dir
+                reason = "monthly"
+            if Path(p.path).parent == Path(target_dir):
+                continue  # already in place (idempotent re-run)
+            moves.append(_make_move(p.path, target_dir, reason, used))
+    else:
+        # --- No master folder: cluster ALL photos by date + GPS ---
+        new_events, cluster_map = cluster_all_photos(
+            root,
+            photos,
+            master_gap,
+            master_max_span,
+            master_gps_dist,
+            min_interval_days,
+            max_interval_days,
+            geocoder,
+        )
+        plan.events = new_events
+
+        for p in photos:
+            tgt = cluster_map.get(p.path)
             if tgt is None:
                 plan.unassigned.append(p.path)
                 continue
             if Path(p.path).parent == Path(tgt[0]):
                 continue  # already in place (idempotent re-run)
             moves.append(_make_move(p.path, tgt[0], tgt[1], used))
-
-    # 2) Secondary images -> event window or monthly folder.
-    for p in photos:
-        if p.source == master_source:
-            continue
-        target_dir = assignment.get(p.path)
-        reason = "event-window"
-        if target_dir is None:
-            ev = next((e for e in m_events if e.name == p.date[:7]), None)
-            if ev is None:
-                plan.unassigned.append(p.path)
-                continue
-            target_dir = ev.dir
-            reason = "monthly"
-        if Path(p.path).parent == Path(target_dir):
-            continue  # already in place (idempotent re-run)
-        moves.append(_make_move(p.path, target_dir, reason, used))
 
     plan.moves = moves
     return plan

@@ -62,22 +62,20 @@ Workflow (plan-first, safe by default):
 
 Capture date priority: EXIF ``DateTimeOriginal`` > filename > file mtime.
 
-**Location-based clustering.**  When photos carry embedded EXIF GPS coordinates (or a GPX track file
-is supplied via ``--gpx``), a jump in GPS distance beyond ``--master-gps-dist`` starts a new event
-folder — but only if the current cluster already spans at least ``--min-interval`` days (default: 2).
-A cluster may span at most ``--max-interval`` days (default: 24).  This guarantees temporal cohesion:
-photos are never sorted purely by place; a GPS break merely marks where a new folder may begin.
+**Location-based clustering.**  GPS coordinates are read from EXIF by default.  A jump in GPS distance
+beyond ``--master-gps-dist`` starts a new event folder — but only if the current cluster already spans
+at least ``--min-interval`` days (default: 2).  A cluster may span at most ``--max-interval`` days
+(default: 24).  This guarantees temporal cohesion: photos are never sorted purely by place; a GPS break
+merely marks where a new folder may begin.  Photos without GPS fall back to date-based placement in
+existing event windows or monthly folders.
 
-Photos without GPS fall back to date-based placement in existing event windows or monthly folders.
-
-**Folder naming.**  With ``--geocode`` (needs the optional ``geopy`` package), each cluster's folder
-name is built from the places visited in it, e.g.
-``2026-10-14 Olbia Alghero Sassari - Sardinien - Italien``.  Cities are joined with spaces, then
-region and country are appended separated by `` - ``.  For Germany the country name is omitted.
+**Folder naming.**  Each cluster's folder name is built from the places visited in it, e.g.
+``2026-10-14 Olbia Alghero Sassari - Sardinien - Italien``.  Cities are joined with spaces, then region
+and country are appended separated by `` - ``.  For Germany the country name is omitted
+(``Berlin`` not ``Berlin - Deutschland``).
 
 The command reuses fs-tool's safety model (allowed roots, write roots, originals protection) and never overwrites
-existing files. Install the optional ``geopy`` dependency for place-based folder names:
-``uv pip install fs-tool-cli[photosort]``.
+existing files.
 
 ## Project Vision
 
