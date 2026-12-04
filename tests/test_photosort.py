@@ -31,6 +31,8 @@ from fs_tool.core.photosort.plan import (
     DEFAULT_MASTER_GAP,
     DEFAULT_MASTER_GPS_DIST,
     DEFAULT_MASTER_MAX_SPAN,
+    DEFAULT_MAX_INTERVAL_DAYS,
+    DEFAULT_MIN_INTERVAL_DAYS,
     PLACEHOLDER,
     MoveOp,
     Photo,
@@ -280,9 +282,11 @@ def test_build_plan_configurable_tolerances(tmp_path: Path) -> None:
 
 
 def test_build_plan_defaults_match_constants() -> None:
-    assert DEFAULT_MASTER_GAP == 2
+    assert DEFAULT_MASTER_GAP == 1
     assert DEFAULT_MASTER_MAX_SPAN == 14
     assert DEFAULT_MASTER_GPS_DIST == 100
+    assert DEFAULT_MIN_INTERVAL_DAYS == 3
+    assert DEFAULT_MAX_INTERVAL_DAYS == 14
 
 
 # --------------------------------------------------------------------------- #
@@ -829,6 +833,49 @@ def test_cluster_gps_jump_respected_min_interval_no_split(tmp_path: Path) -> Non
     assert "Olbia" in new_events[0].name
     assert "Berlin" in new_events[0].name
     assert "Sardinien - Italien" in new_events[0].name
+
+
+def test_cluster_persists_gps_across_nogps_photos(tmp_path: Path) -> None:
+    """A no-GPS photo must not break the GPS chain.
+
+    Without persistence the last known GPS is reset to ``None`` on a no-GPS
+    photo, so a later far-away GPS photo would not split.  With persistence the
+    far jump is still detected and starts a new event.
+    """
+    from fs_tool.core.photosort.plan import cluster_all_photos
+
+    geocoder = _MockGeocoder(
+        {
+            (40.93, 9.50): {"city": "Olbia", "region": "Sardinien", "country": "Italien"},
+            (52.52, 13.40): {"city": "Berlin", "region": None, "country": "Deutschland"},
+        }
+    )
+
+    root = tmp_path
+    # Day 1 Sardinia (GPS), day 2 no GPS (bridge), day 3 Berlin (GPS, far away).
+    p1 = _make_photo(root / "PXL_20261014_080000.jpg", datetime(2026, 10, 14, 8, 0), 40.93, 9.50)
+    p2 = _make_photo(root / "PXL_20261015_080000.jpg", datetime(2026, 10, 15, 8, 0), None, None)
+    p3 = _make_photo(root / "PXL_20261016_080000.jpg", datetime(2026, 10, 16, 8, 0), 52.52, 13.40)
+
+    new_events, cluster_map = cluster_all_photos(
+        root,
+        [p1, p2, p3],
+        gap_days=2,
+        max_span=14,
+        gps_dist_km=100,
+        min_interval_days=2,  # cluster spans 2 days at the Berlin photo -> split allowed
+        max_interval_days=24,
+        geocoder=geocoder,
+    )
+
+    # The far GPS jump splits despite the no-GPS bridge photo.
+    assert len(new_events) == 2
+    assert cluster_map[p1.path][0] != cluster_map[p3.path][0]
+    # The no-GPS bridge photo joins the first (Sardinia) cluster.
+    assert cluster_map[p2.path][0] == cluster_map[p1.path][0]
+    names = {e.name for e in new_events}
+    assert any("Sardinien" in n for n in names)
+    assert any("Berlin" in n for n in names)
 
 
 def test_cluster_max_interval_hard_cap(tmp_path: Path) -> None:

@@ -49,11 +49,11 @@ IMAGE_EXTS = {
 
 RE_FOLDER_DATE = re.compile(r"^(\d{4})-(\d{2})(?:-(\d{2}))?")
 
-DEFAULT_MASTER_GAP = 2  # days between consecutive photos before split
+DEFAULT_MASTER_GAP = 1  # days between consecutive photos before split
 DEFAULT_MASTER_MAX_SPAN = 14  # days; max duration of a loose-master cluster
 DEFAULT_MASTER_GPS_DIST = 100  # km; 0 disables GPS-based splitting
-DEFAULT_MIN_INTERVAL_DAYS = 2  # min duration of an event interval (days)
-DEFAULT_MAX_INTERVAL_DAYS = 24  # max duration of an event interval (days)
+DEFAULT_MIN_INTERVAL_DAYS = 3  # min duration of an event interval (days)
+DEFAULT_MAX_INTERVAL_DAYS = 14  # max duration of an event interval (days)
 PLACEHOLDER = "Unbenannt"
 
 
@@ -257,6 +257,12 @@ def _cluster_items(
       * GPS distance between consecutive photos > ``gps_dist_km`` (location marker,
         only when both photos have GPS)
 
+    The last known GPS position is *persisted* across photos that lack GPS: a
+    run of no-GPS photos does not break the location chain, so a later GPS
+    photo is still compared against the most recent known position.  Without
+    this, the ~50% of photos without EXIF GPS would constantly reset the chain
+    and GPS-based splitting would almost never fire.
+
     Returns (new_events, cluster_map) where cluster_map maps a photo path to
     (target_dir, reason).
     """
@@ -291,7 +297,10 @@ def _cluster_items(
         if not cur:
             cluster_start_dt = dt
         cur.append((dt, p))
-        prev_gps = (p_lat, p_lon) if (p_lat is not None and p_lon is not None) else None
+        # Persist the last known GPS; do NOT reset it on no-GPS photos so the
+        # location chain survives gaps in EXIF coverage.
+        if p_lat is not None and p_lon is not None:
+            prev_gps = (p_lat, p_lon)
         prev_dt = dt
     if cur:
         clusters.append(cur)

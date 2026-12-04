@@ -2608,7 +2608,7 @@ def photosort_group_cmd(
         help="Subdir for leftover yyyy-mm folders (root top level if empty).",
     ),
     master_gap: int = typer.Option(
-        2,
+        1,
         "--master-gap",
         min=0,
         help="Max days between loose master photos before a new event.",
@@ -2626,13 +2626,13 @@ def photosort_group_cmd(
         help="Split cluster when GPS distance exceeds N km (0 disables).",
     ),
     min_interval_days: int = typer.Option(
-        2,
+        3,
         "--min-interval",
         min=0,
         help="Min days a cluster must span before a GPS jump may split it.",
     ),
     max_interval_days: int = typer.Option(
-        24,
+        14,
         "--max-interval",
         min=0,
         help="Max days a cluster may span (hard cap).",
