@@ -21,6 +21,7 @@ from urllib.parse import urlparse
 
 from fs_tool.core.errors import FsToolError
 from fs_tool.web.config_io import config_payload, read_config, update_config
+from fs_tool.web.introspect import build_schema
 
 ASSETS_DIR = Path(__file__).resolve().parent / "assets"
 DEFAULT_HOST = "127.0.0.1"
@@ -105,6 +106,9 @@ class RequestHandler(BaseHTTPRequestHandler):
                 self._send_json(self.app.config())
             except FsToolError as error:
                 self._send_json({"error": error.message}, error.exit_code)
+            return
+        if route == "/api/schema":
+            self._send_json(build_schema())
             return
         self._send_json({"error": "not found"}, HTTPStatus.NOT_FOUND)
 
