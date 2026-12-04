@@ -109,3 +109,20 @@ def test_run_endpoint_rejects_missing_command(server: tuple[int, Path]) -> None:
     with pytest.raises(urllib.error.HTTPError) as exc:
         _post(port, "/api/run", {"params": {}})
     assert exc.value.code == 400
+
+
+def test_static_assets_are_served(server: tuple[int, Path]) -> None:
+    port, _ = server
+    _, app_js = _get(port, "/static/app.js")
+    _, style_css = _get(port, "/static/style.css")
+    assert "/api/schema" in app_js
+    assert "/api/run" in app_js
+    assert "--accent" in style_css
+
+
+def test_index_references_assets(server: tuple[int, Path]) -> None:
+    port, _ = server
+    _, body = _get(port, "/")
+    assert "/static/app.js" in body
+    assert "/static/style.css" in body
+    assert 'id="sidebar"' in body

@@ -8,13 +8,89 @@
 </head>
 <body>
   <header class="topbar">
-    <div class="brand">fs-tool</div>
-    <span id="status" class="status">Loading…</span>
+    <div class="brand">fs<span class="brand-accent">·</span>tool</div>
+    <div class="globals">
+      <label class="field globals-roots">
+        <span>Allowed roots</span>
+        <textarea id="g-allowed" rows="2" spellcheck="false" placeholder="/home/user&#10;/mnt/nas"></textarea>
+      </label>
+      <label class="field globals-roots">
+        <span>Write roots</span>
+        <textarea id="g-write" rows="2" spellcheck="false" placeholder="/home/user/sorted"></textarea>
+      </label>
+      <label class="field">
+        <span>Default path</span>
+        <input id="g-source" type="text" spellcheck="false" placeholder="/path/to/start">
+      </label>
+      <label class="field">
+        <span>Format</span>
+        <select id="g-format">
+          <option value="auto">auto</option>
+          <option value="json" selected>json</option>
+          <option value="plain">plain</option>
+          <option value="csv">csv</option>
+          <option value="tsv">tsv</option>
+        </select>
+      </label>
+      <label class="check">
+        <input id="g-verbose" type="checkbox">
+        <span>verbose</span>
+      </label>
+      <label class="check">
+        <input id="g-originals" type="checkbox">
+        <span>manipulate originals</span>
+      </label>
+      <button id="save-config" class="btn">Save config</button>
+      <span id="global-status" class="status"></span>
+    </div>
   </header>
-  <main class="placeholder">
-    <h1>fs-tool web UI</h1>
-    <p>The interface is being built. See <code>docs/usage/webui.md</code>.</p>
-  </main>
+
+  <div class="app">
+    <nav class="sidebar">
+      <div class="sidebar-title">Commands</div>
+      <div id="sidebar"></div>
+    </nav>
+
+    <main class="content">
+      <section class="panel form-panel">
+        <div class="panel-head">
+          <h2 id="command-title">Select a command</h2>
+          <p id="command-help" class="muted"></p>
+        </div>
+        <form id="param-form" class="param-form"></form>
+        <div class="run-bar">
+          <label id="dry-run-wrap" class="check hidden">
+            <input id="dry-run" type="checkbox" checked>
+            <span>Dry run</span>
+          </label>
+          <button id="run-button" class="btn primary" disabled>Run</button>
+          <span id="run-status" class="status"></span>
+        </div>
+      </section>
+
+      <section class="panel result-panel">
+        <div class="panel-head result-head">
+          <h2>Result</h2>
+          <div id="badges" class="badges"></div>
+        </div>
+        <div id="result" class="result">
+          <p class="muted">Run a command to see its output.</p>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <dialog id="confirm-dialog" class="confirm">
+    <form method="dialog">
+      <h3>Execute write operation?</h3>
+      <p>This will modify the filesystem. The safety model (allowed roots, write roots, originals protection) still applies.</p>
+      <menu>
+        <button value="cancel" class="btn">Cancel</button>
+        <button value="confirm" class="btn danger">Execute</button>
+      </menu>
+    </form>
+  </dialog>
+
   <script src="/static/app.js"></script>
 </body>
 </html>
