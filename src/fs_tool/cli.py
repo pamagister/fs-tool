@@ -2503,3 +2503,204 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Unexpected error: {exc}", file=sys.stderr)
         return EXIT_FAILURE
     return result if isinstance(result, int) else EXIT_SUCCESS
+
+
+# --------------------------------------------------------------------------- #
+# photosort command group
+# --------------------------------------------------------------------------- #
+
+photosort_group = typer.Typer(
+    name="photosort",
+    help="Organize photos into dated event folders (scan / group / apply).",
+    no_args_is_help=True,
+)
+
+
+@photosort_group.command(name="scan")
+def photosort_scan(
+    ctx: typer.Context,
+    root: Path = typer.Argument(..., help="Directory to scan for photos."),
+    json_output: bool = typer.Option(
+        False, "--json", help="Emit JSON output instead of plain text."
+    ),
+    include_aux: bool = typer.Option(
+        False, "--include-aux", help="Include .aux folders (ignored by default)."
+    ),
+) -> int:
+    """List photos under ``root`` with their capture dates and origin."""
+    from fs_tool.core.photosort.plan import scan
+
+    validated_root = validate_path(root, tuple(ctx.obj.allow_root))
+    photos = scan(validated_root, ignore_aux=not include_aux)
+
+    if json_output or ctx.obj.output_format == "json":
+        typer.echo(
+            json.dumps(
+                [asdict(p) for p in sorted(photos, key=lambda x: x.date)],
+                indent=2,
+                ensure_ascii=False,
+            )
+        )
+    else:
+        for p in sorted(photos, key=lambda x: x.date):
+            typer.echo(f"{p.date}\t{p.date_origin}\t{p.source}\t{p.path}")
+        print(f"# {len(photos)} photos", file=sys.stderr)
+    return EXIT_SUCCESS
+
+
+@photosort_group.command(name="group")
+def photosort_group_cmd(
+    ctx: typer.Context,
+    root: Path = typer.Argument(..., help="Directory to organize."),
+    out: Path | None = typer.Option(
+        None, "--out", help="Path to write the plan JSON (default: photosort-plan.json)."
+    ),
+    monthly_parent: str = typer.Option(
+        "",
+        "--monthly-parent",
+        help="Subdir for leftover yyyy-mm folders (root top level if empty).",
+    ),
+    master_gap: int = typer.Option(
+        2,
+        "--master-gap",
+        min=0,
+        help="Max days between loose master photos before a new event.",
+    ),
+    master_max_span: int = typer.Option(
+        14,
+        "--master-max-span",
+        min=0,
+        help="Force a new loose-master event when a cluster exceeds this many days.",
+    ),
+    master_gps_dist: float = typer.Option(
+        100,
+        "--master-gps-dist",
+        min=0,
+        help="Split loose-master cluster when GPS distance exceeds N km (0 disables).",
+    ),
+    include_aux: bool = typer.Option(
+        False, "--include-aux", help="Include .aux folders (ignored by default)."
+    ),
+) -> int:
+    """Build a move/copy plan without changing anything on disk (dry-run by design)."""
+    from fs_tool.core.photosort.plan import build_plan
+
+    validated_root = validate_path(root, tuple(ctx.obj.allow_root))
+    plan = build_plan(
+        validated_root,
+        monthly_parent=monthly_parent,
+        ignore_aux=not include_aux,
+        master_gap=master_gap,
+        master_max_span=master_max_span,
+        master_gps_dist=master_gps_dist,
+    )
+
+    out_path = out if out is not None else Path("photosort-plan.json")
+    out_path.write_text(json.dumps(asdict(plan), indent=2, ensure_ascii=False), encoding="utf-8")
+    typer.echo(
+        f"photos={plan.photos} events={len(plan.events)} "
+        f"moves={len(plan.moves)} unassigned={len(plan.unassigned)} "
+        f"gap={master_gap} max_span={master_max_span} "
+        f"gps_dist={master_gps_dist}"
+    )
+    typer.echo(f"plan written to {out_path}")
+    return EXIT_SUCCESS
+
+
+@photosort_group.command(name="apply")
+def photosort_apply(
+    ctx: typer.Context,
+    plan: Path = typer.Argument(..., help="Path to a plan JSON produced by `photosort group`."),
+    mode: str = typer.Option(
+        "move",
+        "--mode",
+        help="move or copy files to their targets.",
+    ),
+    yes: bool = typer.Option(
+        False,
+        "--yes",
+        help="Actually execute the plan (default: dry run).",
+    ),
+) -> int:
+    """Execute a plan: move or copy photos to their target folders.
+
+    Without ``--yes`` this is a dry run: no file is created, moved or copied.
+    """
+    from fs_tool.core.photosort.apply import MODE_COPY, MODE_MOVE, apply_plan
+    from fs_tool.core.photosort.plan import Event, MoveOp, Plan
+
+    if mode not in (MODE_MOVE, MODE_COPY):
+        if ctx.obj.output_format == "plain":
+            print(
+                f"fs-tool: error: invalid --mode {mode!r}; use 'move' or 'copy'.",
+                file=sys.stderr,
+            )
+        else:
+            envelope = Envelope(
+                schema_version=SCHEMA_VERSION,
+                success=False,
+                command="photosort.apply",
+                result=None,
+                errors=(
+                    Error(
+                        code=ErrorCode.INVALID_ARGUMENT,
+                        message=f"Invalid --mode {mode!r}; use 'move' or 'copy'.",
+                    ),
+                ),
+                complete=False,
+            )
+            typer.echo(envelope.to_json())
+        return EXIT_INVALID_ARGS
+
+    plan_path = validate_path(plan, tuple(ctx.obj.allow_root))
+    raw = Plan(**json.loads(plan_path.read_text(encoding="utf-8")))
+    # JSON deserialises events/moves as plain dicts; restore the dataclasses
+    # so apply_plan can read their attributes.
+    plan_data = Plan(
+        root=raw.root,
+        photos=raw.photos,
+        events=[Event(**e) if isinstance(e, dict) else e for e in raw.events],
+        moves=[MoveOp(**m) if isinstance(m, dict) else m for m in raw.moves],
+        unassigned=raw.unassigned,
+    )
+
+    result = apply_plan(
+        plan_data,
+        allowed_roots=tuple(ctx.obj.allow_root),
+        write_roots=tuple(ctx.obj.write_root),
+        mode=mode,
+        dry_run=not yes,
+        yes=yes,
+        allow_manipulate_originals=ctx.obj.allow_manipulate_originals,
+    )
+
+    if ctx.obj.output_format == "plain":
+        mode_word = "MOVED" if mode == MODE_MOVE else "COPIED"
+        prefix = "" if yes else "DRY-RUN (planned) "
+        typer.echo(
+            f"{prefix}{mode_word}: {result['executed']}  "
+            f"skipped={result['skipped']}  errors={len(result['errors'])}"
+        )
+        for e in result["errors"]:
+            print(f"  ERROR {e}", file=sys.stderr)
+        return EXIT_SUCCESS if not result["errors"] else EXIT_FAILURE
+
+    envelope = Envelope(
+        schema_version=SCHEMA_VERSION,
+        success=not result["errors"],
+        command="photosort.apply",
+        result={
+            "mode": mode,
+            "dry_run": not yes,
+            "executed": result["executed"],
+            "skipped": result["skipped"],
+            "operations": result["operations"],
+        },
+        errors=tuple(Error(code=ErrorCode.OPERATION_FAILED, message=e) for e in result["errors"]),
+        complete=not result["errors"],
+    )
+    typer.echo(envelope.to_json())
+    return EXIT_SUCCESS if not result["errors"] else EXIT_FAILURE
+
+
+app.add_typer(photosort_group)

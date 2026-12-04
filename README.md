@@ -45,6 +45,26 @@ uv sync --all-groups
 uv run fs-tool --help
 ```
 
+## Photo organization (`fs-tool photosort`)
+
+fs-tool can organize photos into dated event folders (`yyyy-mm-dd Title`), for example to merge a flat dump
+(Signal exports, camera imports) into a curated library like your existing `2025/` and `2026/` folders.
+
+The capture date is read from EXIF ``DateTimeOriginal`` first, falling back to the filename (useful for Signal
+images whose filename carries the send time rather than the capture time), and finally to file mtime.
+
+Workflow (plan-first, safe by default):
+
+1. ``fs-tool photosort scan <root>`` — list photos with capture dates and origin.
+2. ``fs-tool photosort group <root> --out plan.json`` — build a move/copy plan; nothing is changed on disk.
+3. Review the plan, tune ``--master-gap`` / ``--master-gps-dist`` / ``--master-max-span`` and re-run until the clusters look right.
+4. ``fs-tool photosort apply plan.json --yes --mode move`` (or ``--mode copy``) — execute; without ``--yes`` it is a dry run.
+
+The command reuses fs-tool's safety model (allowed roots, write roots, originals protection) and never overwrites
+existing files. Install the optional ``geopy`` dependency for place-based folder names:
+``uv sync --group docs`` is not needed; ``geopy`` ships in the ``photosort`` extra:
+``uv pip install fs-tool-cli[photosort]``.
+
 ## Project Vision
 
 fs-tool should be useful both for interactive human users and for automated workflows. Its primary
