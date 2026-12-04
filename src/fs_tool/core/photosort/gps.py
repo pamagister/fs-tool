@@ -155,6 +155,10 @@ _GEO_REGION_RADIUS_KM = 5.0
 _GEO_MIN_INTERVAL_S = 1.1
 _GEO_RETRIES = 3
 _GEO_CACHE_PATH = Path.home() / ".cache" / "fs-tool" / "photosort-geo.json"
+# Folder-name limits: a trip may visit many places, but listing them all is
+# unreadable and can exceed the 255-byte filesystem component limit.
+_MAX_NAME_CITIES = 3
+_MAX_NAME_BYTES = 200
 
 _geo_cache: dict[tuple[float, float], dict[str, str | None] | None] = {}
 
@@ -298,8 +302,13 @@ def format_place_name(
 
     Cities are joined with spaces, then region and country are appended
     separated by `` - ``.  ``Deutschland`` is omitted as country.
+
+    Only the first ``_MAX_NAME_CITIES`` cities are used: a long trip can visit
+    a dozen places, but a folder name listing all of them becomes unreadable and
+    can exceed the filesystem's 255-byte component limit.  A final byte cap is a
+    safety net against path-length errors.
     """
-    city_part = " ".join(c for c in cities if c)
+    city_part = " ".join([c for c in cities if c][:_MAX_NAME_CITIES])
     region_part = regions[0] if regions and regions[0] else ""
     country_part = ""
     if country and country.strip().lower() != "deutschland":
@@ -307,7 +316,27 @@ def format_place_name(
     segments = [s for s in [city_part, region_part, country_part] if s]
     if not segments:
         return None
-    return " - ".join(segments)
+    return _truncate_utf8(_sanitize_path_chars(" - ".join(segments)), _MAX_NAME_BYTES)
+
+
+# Characters that are unsafe in a single path component (slashes would create
+# unintended nested folders; the others break on Windows/edge cases).
+_UNSAFE_PATH_CHARS = '/\\:*?"<>|'
+
+
+def _sanitize_path_chars(text: str) -> str:
+    """Replace path-unsafe characters with a hyphen (e.g. ``Garz/Rügen``)."""
+    for ch in _UNSAFE_PATH_CHARS:
+        text = text.replace(ch, "-")
+    return text
+
+
+def _truncate_utf8(text: str, max_bytes: int) -> str:
+    """Truncate ``text`` to at most ``max_bytes`` UTF-8 bytes on a char boundary."""
+    encoded = text.encode("utf-8")
+    if len(encoded) <= max_bytes:
+        return text
+    return encoded[:max_bytes].decode("utf-8", errors="ignore").rstrip()
 
 
 def make_geocoder() -> Any:

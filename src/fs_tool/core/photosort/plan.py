@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import os
 import re
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -54,6 +55,9 @@ DEFAULT_MASTER_MAX_SPAN = 14  # days; max duration of a loose-master cluster
 DEFAULT_MASTER_GPS_DIST = 100  # km; 0 disables GPS-based splitting
 DEFAULT_MIN_INTERVAL_DAYS = 3  # min duration of an event interval (days)
 DEFAULT_MAX_INTERVAL_DAYS = 14  # max duration of an event interval (days)
+DEFAULT_MIN_CLUSTER_PHOTOS = 200  # count-based hard cut before a GPS split
+DEFAULT_FAR_GPS_DIST = 300.0  # km; a jump beyond this always splits
+DEFAULT_MERGE_BELOW = 20  # merge clusters smaller than this into a neighbour
 PLACEHOLDER = "Unbenannt"
 
 
@@ -245,17 +249,22 @@ def _cluster_items(
     max_interval_days: int,
     geocoder: Any,
     reason_prefix: str,
+    min_cluster_photos: int = 0,
+    far_gps_dist_km: float = 0.0,
 ) -> tuple[list[Event], dict[str, tuple[str, str]]]:
     """Cluster a sorted list of ``(datetime, Photo)`` items into events.
 
-    Splitting rules (a new cluster starts when *any* condition holds, but a
-    GPS jump only splits if the current cluster already spans at least
-    ``min_interval_days`` so single-day trips are never fragmented by a GPS
-    blip):
+    Splitting rules (a new cluster starts when *any* condition holds):
       * time gap between consecutive photos > ``gap_days``
       * cluster duration from its start > ``max_interval_days`` (hard cap)
       * GPS distance between consecutive photos > ``gps_dist_km`` (location marker,
-        only when both photos have GPS)
+        only when both photos have GPS).  Such a jump splits when *any* of:
+        - the jump is ``far_gps_dist_km`` or more (different region/country) --
+          always, regardless of cluster age or size;
+        - the current cluster already holds ``min_cluster_photos`` photos -- a
+          hard cut so a long holiday splits by location even within one day;
+        - the cluster already spans ``min_interval_days`` (so single-day trips
+          are never fragmented by a GPS blip).
 
     The last known GPS position is *persisted* across photos that lack GPS: a
     run of no-GPS photos does not break the location chain, so a later GPS
@@ -281,16 +290,16 @@ def _cluster_items(
                 split = True
             if prev_dt is not None and (dt - prev_dt).days > gap_days:
                 split = True
-            if (
-                gps_dist_km
-                and p_lat is not None
-                and p_lon is not None
-                and prev_gps is not None
-                and haversine_km(prev_gps, (p_lat, p_lon)) > gps_dist_km
-                and cluster_start_dt is not None
-                and (dt - cluster_start_dt).days >= min_interval_days
-            ):
-                split = True
+            if gps_dist_km and p_lat is not None and p_lon is not None and prev_gps is not None:
+                jump = haversine_km(prev_gps, (p_lat, p_lon))
+                if jump > gps_dist_km:
+                    span = (dt - cluster_start_dt).days if cluster_start_dt is not None else 0
+                    if far_gps_dist_km and jump > far_gps_dist_km:
+                        split = True
+                    elif min_cluster_photos and len(cur) >= min_cluster_photos:
+                        split = True
+                    elif cluster_start_dt is not None and span >= min_interval_days:
+                        split = True
         if split and cur:
             clusters.append(cur)
             cur = []
@@ -315,6 +324,58 @@ def _cluster_items(
         for _dt, p in cl:
             cluster_map[p.path] = (str(d), reason_prefix)
     return new_events, cluster_map
+
+
+def _merge_small_events(
+    events: list[Event],
+    cluster_map: dict[str, tuple[str, str]],
+    merge_below: int,
+) -> tuple[list[Event], dict[str, tuple[str, str]]]:
+    """Merge clusters smaller than ``merge_below`` photos into the nearest larger one.
+
+    A tiny cluster (e.g. a handful of photos from the last morning of a trip)
+    is folded into the temporally closest cluster that is itself large enough,
+    preferring the preceding one.  The larger cluster keeps its name; its date
+    range is widened to cover the merged photos.  Repeat until stable.
+    """
+    if merge_below <= 1:
+        return events, cluster_map
+    ev_by_dir: dict[str, Event] = {e.dir: e for e in events}
+    changed = True
+    while changed:
+        changed = False
+        counts: Counter[str] = Counter()
+        for _path, (d, _r) in cluster_map.items():
+            counts[d] += 1
+        for sd in [d for d in ev_by_dir if counts[d] < merge_below]:
+            if sd not in ev_by_dir:
+                continue
+            se = ev_by_dir[sd]
+            s_start, s_end = date.fromisoformat(se.start), date.fromisoformat(se.end)
+            best: str | None = None
+            best_dist: int | None = None
+            for od, oe in ev_by_dir.items():
+                if od == sd or counts[od] < merge_below:
+                    continue
+                o_start, o_end = date.fromisoformat(oe.start), date.fromisoformat(oe.end)
+                if o_end < s_start:
+                    dist = (s_start - o_end).days
+                elif s_end < o_start:
+                    dist = (o_start - s_end).days
+                else:
+                    dist = 0
+                if best_dist is None or dist < best_dist:
+                    best_dist, best = dist, od
+            if best is not None:
+                for path, (d, r) in list(cluster_map.items()):
+                    if d == sd:
+                        cluster_map[path] = (best, r)
+                be = ev_by_dir[best]
+                be.start = min(be.start, se.start)
+                be.end = max(be.end, se.end)
+                del ev_by_dir[sd]
+                changed = True
+    return list(ev_by_dir.values()), cluster_map
 
 
 def cluster_loose_master(
@@ -375,21 +436,30 @@ def cluster_all_photos(
     min_interval_days: int,
     max_interval_days: int,
     geocoder: Any,
+    min_cluster_photos: int = 0,
+    far_gps_dist_km: float = 0.0,
+    merge_below: int = 0,
+    dest_root: Path | None = None,
 ) -> tuple[list[Event], dict[str, tuple[str, str]]]:
     """Cluster *all* photos (ignoring source) into place-based event folders.
 
     Used when there is no date-prefixed master folder.  Photos are sorted by
-    capture date and clustered by time gap, max span and GPS jump.  Photos
-    without GPS simply join the current cluster when their date fits; they do
-    not trigger a GPS split.
+    capture date and clustered by time gap, max span and GPS jump (with the
+    count-based and far-jump hard cuts).  Small clusters are then merged into
+    the nearest larger neighbour.  Photos without GPS simply join the current
+    cluster when their date fits; they do not trigger a GPS split.
+
+    ``dest_root`` overrides the directory that target folders are created under
+    (defaults to ``root``); the scanned source paths are unaffected.
 
     Returns (new_events, cluster_map).
     """
     items = [(p.dt, p) for p in photos]
     items.sort(key=lambda t: (t[0], t[1].path))
-    return _cluster_items(
+    target_root = dest_root if dest_root is not None else root
+    new_events, cluster_map = _cluster_items(
         items,
-        root,
+        target_root,
         gap_days,
         max_span,
         gps_dist_km,
@@ -397,7 +467,12 @@ def cluster_all_photos(
         max_interval_days,
         geocoder,
         "event",
+        min_cluster_photos,
+        far_gps_dist_km,
     )
+    if merge_below > 1:
+        new_events, cluster_map = _merge_small_events(new_events, cluster_map, merge_below)
+    return new_events, cluster_map
 
 
 def assign_secondary(
@@ -458,6 +533,10 @@ def build_plan(
     min_interval_days: int = DEFAULT_MIN_INTERVAL_DAYS,
     max_interval_days: int = DEFAULT_MAX_INTERVAL_DAYS,
     geocoder: Any = None,
+    min_cluster_photos: int = DEFAULT_MIN_CLUSTER_PHOTOS,
+    far_gps_dist: float = DEFAULT_FAR_GPS_DIST,
+    merge_below: int = DEFAULT_MERGE_BELOW,
+    dest_root: Path | None = None,
 ) -> Plan:
     """Build a move/copy plan for all photos under ``root``.
 
@@ -467,6 +546,10 @@ def build_plan(
     that master's event windows drive the placement.  Otherwise *all* photos
     (regardless of source) are clustered together by capture date and GPS
     location into place-named event folders.
+
+    ``dest_root`` redirects the *target* folders to a different directory than
+    the scanned ``root`` (the source paths are unchanged), which is useful for
+    copying into a separate sorted tree without touching the originals.
     """
     photos = scan(root, ignore_aux=ignore_aux)
     master_source, existing = derive_master_events(root, photos, ignore_aux=ignore_aux)
@@ -533,6 +616,10 @@ def build_plan(
             min_interval_days,
             max_interval_days,
             geocoder,
+            min_cluster_photos,
+            far_gps_dist,
+            merge_below,
+            dest_root,
         )
         plan.events = new_events
 

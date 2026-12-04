@@ -2637,6 +2637,29 @@ def photosort_group_cmd(
         min=0,
         help="Max days a cluster may span (hard cap).",
     ),
+    min_cluster_photos: int = typer.Option(
+        200,
+        "--min-cluster-photos",
+        min=0,
+        help="Hard-cut a cluster on a GPS jump once it holds this many photos.",
+    ),
+    far_gps_dist: float = typer.Option(
+        300,
+        "--far-gps-dist",
+        min=0,
+        help="A GPS jump beyond this many km always splits (0 disables).",
+    ),
+    merge_below: int = typer.Option(
+        20,
+        "--merge-below",
+        min=0,
+        help="Merge clusters smaller than this into the nearest larger neighbour.",
+    ),
+    dest: Path | None = typer.Option(
+        None,
+        "--dest",
+        help="Write target folders under this directory instead of the source root.",
+    ),
     include_aux: bool = typer.Option(
         False, "--include-aux", help="Include .aux folders (ignored by default)."
     ),
@@ -2657,6 +2680,7 @@ def photosort_group_cmd(
     geocoder = make_geocoder()
 
     validated_root = validate_path(root, tuple(ctx.obj.allow_root))
+    validated_dest = validate_path(dest, tuple(ctx.obj.allow_root)) if dest is not None else None
     plan = build_plan(
         validated_root,
         monthly_parent=monthly_parent,
@@ -2667,6 +2691,10 @@ def photosort_group_cmd(
         min_interval_days=min_interval_days,
         max_interval_days=max_interval_days,
         geocoder=geocoder,
+        min_cluster_photos=min_cluster_photos,
+        far_gps_dist=far_gps_dist,
+        merge_below=merge_below,
+        dest_root=validated_dest,
     )
 
     out_path = out if out is not None else Path("photosort-plan.json")
@@ -2676,7 +2704,8 @@ def photosort_group_cmd(
         f"moves={len(plan.moves)} unassigned={len(plan.unassigned)} "
         f"gap={master_gap} max_span={master_max_span} "
         f"gps_dist={master_gps_dist} min_int={min_interval_days} "
-        f"max_int={max_interval_days}"
+        f"max_int={max_interval_days} min_photos={min_cluster_photos} "
+        f"far_gps={far_gps_dist} merge_below={merge_below}"
     )
     typer.echo(f"plan written to {out_path}")
 

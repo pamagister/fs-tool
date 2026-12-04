@@ -695,6 +695,36 @@ def test_format_place_name_falls_back_to_region_when_city_missing() -> None:
     assert format_place_name([None], [None], None) is None
 
 
+def test_format_place_name_caps_number_of_cities() -> None:
+    """A trip visiting many places lists at most three cities."""
+    from fs_tool.core.photosort.gps import _MAX_NAME_CITIES, format_place_name
+
+    many = ["A", "B", "C", "D", "E", "F", "G", "H"]
+    name = format_place_name(many, [], None)
+    assert name is not None
+    used = name.split(" ")
+    assert len(used) == _MAX_NAME_CITIES
+    assert used == ["A", "B", "C"]
+
+
+def test_format_place_name_truncates_overlong_names() -> None:
+    """A very long region name is truncated to the byte cap (no OSError later)."""
+    from fs_tool.core.photosort.gps import _MAX_NAME_BYTES, format_place_name
+
+    long_region = "Sehr Lange Region Mit Vielen Worten " * 20
+    name = format_place_name([], [long_region], "Land")
+    assert name is not None
+    assert len(name.encode("utf-8")) <= _MAX_NAME_BYTES
+
+
+def test_format_place_name_sanitizes_path_chars() -> None:
+    """Slashes and other unsafe chars become hyphens (no nested folders)."""
+    from fs_tool.core.photosort.gps import format_place_name
+
+    assert format_place_name(["Garz/Rügen"], [], None) == "Garz-Rügen"
+    assert format_place_name([], ["A\\B"], "C/D") == "A-B - C-D"
+
+
 def test_cluster_uses_region_when_city_missing(tmp_path: Path) -> None:
     """A cluster whose photos only resolve to region + country is named by them."""
     from fs_tool.core.photosort.plan import cluster_all_photos
@@ -998,6 +1028,109 @@ def test_cluster_persists_gps_across_nogps_photos(tmp_path: Path) -> None:
     names = {e.name for e in new_events}
     assert any("Sardinien" in n for n in names)
     assert any("Berlin" in n for n in names)
+
+
+def test_cluster_count_based_split(tmp_path: Path) -> None:
+    """A GPS jump splits once the cluster holds enough photos, even within a day."""
+    from fs_tool.core.photosort.plan import cluster_all_photos
+
+    geocoder = _MockGeocoder(
+        {
+            (40.0, 9.0): {"city": "A", "region": "R", "country": "X"},
+            (41.0, 9.0): {"city": "B", "region": "R", "country": "X"},
+        }
+    )
+    root = tmp_path
+    # 6 photos at A on one day (count threshold 5), then a 111 km jump to B.
+    photos = [
+        _make_photo(root / f"PXL_20260301_0{i}0000.jpg", datetime(2026, 3, 1, i, 0), 40.0, 9.0)
+        for i in range(6)
+    ]
+    photos.append(
+        _make_photo(root / "PXL_20260301_090000.jpg", datetime(2026, 3, 1, 9, 0), 41.0, 9.0)
+    )
+
+    events, cluster_map = cluster_all_photos(
+        root,
+        photos,
+        gap_days=1,
+        max_span=14,
+        gps_dist_km=100,
+        min_interval_days=10,  # span rule cannot fire (same day)
+        max_interval_days=14,
+        geocoder=geocoder,
+        min_cluster_photos=5,
+        far_gps_dist_km=1000,  # 111 km is not a "far" jump
+        merge_below=0,
+    )
+    # Count rule splits A (6 photos) from B (1 photo).
+    assert len(events) == 2
+    assert cluster_map[photos[0].path][0] != cluster_map[photos[-1].path][0]
+
+
+def test_cluster_far_jump_always_splits(tmp_path: Path) -> None:
+    """A jump beyond far_gps_dist splits regardless of cluster age or size."""
+    from fs_tool.core.photosort.plan import cluster_all_photos
+
+    geocoder = _MockGeocoder(
+        {
+            (40.0, 9.0): {"city": "A", "region": "R", "country": "X"},
+            (52.0, 13.0): {"city": "B", "region": "R", "country": "X"},
+        }
+    )
+    root = tmp_path
+    # 2 photos at A, then a ~1300 km jump to B on the same day.
+    p1 = _make_photo(root / "a.jpg", datetime(2026, 3, 1, 8, 0), 40.0, 9.0)
+    p2 = _make_photo(root / "b.jpg", datetime(2026, 3, 1, 9, 0), 52.0, 13.0)
+
+    events, cluster_map = cluster_all_photos(
+        root,
+        [p1, p2],
+        gap_days=1,
+        max_span=14,
+        gps_dist_km=100,
+        min_interval_days=10,
+        max_interval_days=14,
+        geocoder=geocoder,
+        min_cluster_photos=1000,
+        far_gps_dist_km=300,
+        merge_below=0,
+    )
+    assert len(events) == 2
+    assert cluster_map[p1.path][0] != cluster_map[p2.path][0]
+
+
+def test_merge_small_cluster_into_neighbour(tmp_path: Path) -> None:
+    """A tiny cluster is folded into the nearest larger cluster."""
+    from fs_tool.core.photosort.plan import cluster_all_photos
+
+    geocoder = _MockGeocoder({})
+    root = tmp_path
+    # Large cluster: 10 photos on day 1-2. Tiny cluster: 2 photos on day 10.
+    photos = [
+        _make_photo(root / f"PXL_202603{d:02d}_0{i}0000.jpg", datetime(2026, 3, d, i))
+        for d in (1, 2)
+        for i in range(5)
+    ]
+    photos += [
+        _make_photo(root / f"PXL_20260310_0{i}0000.jpg", datetime(2026, 3, 10, i)) for i in range(2)
+    ]
+
+    events, cluster_map = cluster_all_photos(
+        root,
+        photos,
+        gap_days=2,
+        max_span=14,
+        gps_dist_km=100,
+        min_interval_days=3,
+        max_interval_days=24,
+        geocoder=geocoder,
+        min_cluster_photos=0,
+        far_gps_dist_km=0,
+        merge_below=5,  # the 2-photo cluster is below this
+    )
+    # Everything ends up in a single (merged) folder.
+    assert len({cluster_map[p.path][0] for p in photos}) == 1
 
 
 def test_cluster_max_interval_hard_cap(tmp_path: Path) -> None:
