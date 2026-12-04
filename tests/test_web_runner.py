@@ -94,3 +94,29 @@ def test_run_command_reports_outside_root(tmp_path: Path) -> None:
 def test_run_command_unknown_command_raises() -> None:
     with pytest.raises(KeyError):
         run_command("does not exist", {}, {})
+
+
+def test_write_mkdir_dry_run_does_not_create(tmp_path: Path) -> None:
+    target = tmp_path / "newdir"
+
+    result = run_command(
+        "write mkdir",
+        {"destination": str(target), "dry_run": True},
+        {"allow_root": [str(tmp_path)], "format_value": "json"},
+    )
+
+    assert result["exit_code"] == 0
+    assert not target.exists()
+
+
+def test_write_mkdir_executes_with_yes(tmp_path: Path) -> None:
+    target = tmp_path / "newdir"
+
+    result = run_command(
+        "write mkdir",
+        {"destination": str(target), "yes": True},
+        {"allow_root": [str(tmp_path)], "format_value": "json"},
+    )
+
+    assert result["exit_code"] == 0
+    assert target.is_dir()

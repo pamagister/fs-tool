@@ -17,9 +17,10 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, cast
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 from fs_tool.core.errors import FsToolError
+from fs_tool.safety.validation import validate_path
 from fs_tool.web.config_io import config_payload, read_config, update_config
 from fs_tool.web.introspect import build_schema
 from fs_tool.web.runner import run_command
@@ -27,6 +28,14 @@ from fs_tool.web.runner import run_command
 ASSETS_DIR = Path(__file__).resolve().parent / "assets"
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8765
+
+# Map fs-tool process exit codes to valid HTTP statuses for API errors.
+_EXIT_HTTP_STATUS = {1: 500, 2: 400, 3: 403, 4: 409, 5: 500}
+
+
+def _http_status(error: FsToolError) -> int:
+    """Return a valid HTTP status for a CLI error's exit code."""
+    return _EXIT_HTTP_STATUS.get(error.exit_code, 500)
 
 
 class WebApp:
@@ -92,6 +101,9 @@ class RequestHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def _query(self) -> dict[str, str]:
+        return {key: values[0] for key, values in parse_qs(urlparse(self.path).query).items()}
+
     def do_GET(self) -> None:  # noqa: N802
         """Handle static asset and API read requests."""
         route = urlparse(self.path).path
@@ -106,10 +118,35 @@ class RequestHandler(BaseHTTPRequestHandler):
             try:
                 self._send_json(self.app.config())
             except FsToolError as error:
-                self._send_json({"error": error.message}, error.exit_code)
+                self._send_json({"error": error.message}, _http_status(error))
             return
         if route == "/api/schema":
             self._send_json(build_schema())
+            return
+        if route == "/api/browse":
+            path = self._query().get("path", "")
+            if not path:
+                self._send_json({"error": "missing path"}, HTTPStatus.BAD_REQUEST)
+                return
+            try:
+                config = read_config(self.app.config_path)
+                validated = validate_path(path, config.allowed_roots)
+            except FsToolError as error:
+                self._send_json({"error": error.message}, _http_status(error))
+                return
+            if not validated.is_dir():
+                self._send_json({"path": str(validated), "parent": None, "directories": []})
+                return
+            directories = sorted(
+                (
+                    entry.name
+                    for entry in validated.iterdir()
+                    if entry.is_dir() and not entry.name.startswith(".")
+                ),
+                key=str.lower,
+            )
+            parent = str(validated.parent) if validated.parent != validated else None
+            self._send_json({"path": str(validated), "parent": parent, "directories": directories})
             return
         self._send_json({"error": "not found"}, HTTPStatus.NOT_FOUND)
 
@@ -131,7 +168,7 @@ class RequestHandler(BaseHTTPRequestHandler):
             try:
                 self._send_json(self.app.update_config(payload))
             except FsToolError as error:
-                self._send_json({"error": error.message}, error.exit_code)
+                self._send_json({"error": error.message}, _http_status(error))
             return
         if route == "/api/run":
             command_path = payload.get("command")

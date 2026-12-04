@@ -252,6 +252,47 @@ body {
 .confirm p { color: var(--muted); font-size: 0.85rem; }
 .confirm menu { display: flex; justify-content: flex-end; gap: 0.5rem; margin-top: 0.8rem; }
 
+/* Browse dialog */
+.browse {
+  border: 1px solid var(--border-bright);
+  border-radius: 12px;
+  background: var(--panel);
+  color: var(--text);
+  padding: 0;
+  box-shadow: 0 30px 80px rgba(0, 0, 0, 0.6);
+  min-width: 420px;
+  max-width: 90vw;
+}
+.browse::backdrop { background: rgba(0, 0, 0, 0.55); }
+.browse-head {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.7rem 0.8rem;
+  border-bottom: 1px solid var(--border);
+}
+.browse-path { flex: 1; font-family: var(--mono); font-size: 0.8rem; color: var(--accent); }
+.browse-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  padding: 0.5rem;
+  max-height: 50vh;
+  overflow-y: auto;
+}
+.browse-item {
+  text-align: left;
+  background: none;
+  border: 1px solid transparent;
+  color: var(--text);
+  padding: 0.35rem 0.5rem;
+  border-radius: 6px;
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.85rem;
+}
+.browse-item:hover { background: var(--panel-2); border-color: var(--border-bright); }
+
 @media (max-width: 900px) {
   .app { grid-template-columns: 1fr; }
   .sidebar { display: flex; gap: 0.4rem; overflow-x: auto; border-right: none; border-bottom: 1px solid var(--border); }

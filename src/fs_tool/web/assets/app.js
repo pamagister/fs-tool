@@ -157,10 +157,7 @@ function renderParam(spec) {
     browse.type = "button";
     browse.className = "btn";
     browse.textContent = "Browse";
-    browse.addEventListener("click", () => {
-      const value = window.prompt("Enter an absolute path:", input.value || state.settings.source);
-      if (value !== null) input.value = value;
-    });
+    browse.addEventListener("click", () => openBrowse(input));
     row.appendChild(input);
     row.appendChild(browse);
     wrapper.appendChild(row);
@@ -300,6 +297,44 @@ function askConfirm() {
     dialog.addEventListener("close", () => resolve(dialog.returnValue === "confirm"), { once: true });
     dialog.showModal();
   });
+}
+
+// --------------------------------------------------------------------------- //
+// Directory browser (validated server-side against allowed roots)
+// --------------------------------------------------------------------------- //
+function openBrowse(input) {
+  state.browseTarget = input;
+  const start = input.value.trim() || state.settings.source || "/";
+  $("browse-dialog").showModal();
+  loadBrowse(start);
+}
+
+async function loadBrowse(path) {
+  try {
+    const data = await fetchJson(`/api/browse?path=${encodeURIComponent(path)}`);
+    state.browsePath = data.path;
+    $("browse-path").textContent = data.path;
+    $("browse-up").disabled = !data.parent;
+    $("browse-up").onclick = () => data.parent && loadBrowse(data.parent);
+    const list = $("browse-list");
+    list.innerHTML = "";
+    if (!data.directories.length) {
+      const empty = document.createElement("div");
+      empty.className = "muted";
+      empty.textContent = "No subdirectories.";
+      list.appendChild(empty);
+    }
+    for (const name of data.directories) {
+      const item = document.createElement("button");
+      item.className = "browse-item";
+      item.textContent = `📁 ${name}`;
+      item.addEventListener("click", () => loadBrowse(`${data.path}/${name}`));
+      list.appendChild(item);
+    }
+  } catch (error) {
+    $("browse-path").textContent = `Error: ${error}`;
+    $("browse-list").innerHTML = "";
+  }
 }
 
 // --------------------------------------------------------------------------- //
@@ -524,6 +559,11 @@ async function fetchJson(url, options) {
 
 $("run-button").addEventListener("click", run);
 $("save-config").addEventListener("click", saveConfig);
+$("browse-use").addEventListener("click", () => {
+  if (state.browseTarget && state.browsePath) state.browseTarget.value = state.browsePath;
+  $("browse-dialog").close();
+});
+$("browse-close").addEventListener("click", () => $("browse-dialog").close());
 for (const id of ["g-source", "g-format", "g-verbose"]) {
   $(id).addEventListener("change", saveSettings);
 }

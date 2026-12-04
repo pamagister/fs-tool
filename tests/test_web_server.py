@@ -7,6 +7,7 @@ import threading
 import urllib.request
 from collections.abc import Iterator
 from pathlib import Path
+from urllib.parse import quote
 
 import pytest
 
@@ -126,3 +127,30 @@ def test_index_references_assets(server: tuple[int, Path]) -> None:
     assert "/static/app.js" in body
     assert "/static/style.css" in body
     assert 'id="sidebar"' in body
+
+
+def test_browse_lists_directories(server: tuple[int, Path]) -> None:
+    port, config_path = server
+    root = config_path.parent / "tree"
+    (root / "sub").mkdir(parents=True)
+    (root / "file.txt").write_text("x", encoding="utf-8")
+    _post(port, "/api/config", {"allowed_roots": [str(root)]})
+
+    status, body = _get(port, f"/api/browse?path={quote(str(root))}")
+    data = json.loads(body)
+    assert status == 200
+    assert data["directories"] == ["sub"]
+    assert data["path"] == str(root)
+
+
+def test_browse_rejects_outside_allowed(server: tuple[int, Path]) -> None:
+    port, config_path = server
+    allowed = config_path.parent / "allowed"
+    allowed.mkdir()
+    outside = config_path.parent / "outside"
+    outside.mkdir()
+    _post(port, "/api/config", {"allowed_roots": [str(allowed)]})
+
+    with pytest.raises(urllib.error.HTTPError) as exc:
+        _get(port, f"/api/browse?path={quote(str(outside))}")
+    assert exc.value.code == 403
