@@ -79,7 +79,9 @@ release:          ## Check, create, and push a version tag to trigger GitHub rel
 		echo "Commit or discard all working-tree changes before releasing." >&2; \
 		exit 1; \
 	fi
-	CURRENT_TAG=$$(git describe --tags --abbrev=0 2>/dev/null || true)
+	# Highest version tag, not `git describe`: several tags can point at one
+	# commit, and describe would then keep suggesting an older version.
+	CURRENT_TAG=$$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' '[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -n 1)
 	if [[ -z "$$CURRENT_TAG" ]]; then \
 		NEXT_VERSION="0.1.0"; \
 	else \
@@ -98,8 +100,12 @@ release:          ## Check, create, and push a version tag to trigger GitHub rel
 		echo "Release version must use semantic X.Y.Z format." >&2; \
 		exit 1; \
 	fi
-	if git rev-parse -q --verify "refs/tags/$$NEW_VERSION" >/dev/null; then \
+	if git rev-parse -q --verify "refs/tags/$$NEW_VERSION" >/dev/null || git rev-parse -q --verify "refs/tags/v$$NEW_VERSION" >/dev/null; then \
 		echo "Tag '$$NEW_VERSION' already exists." >&2; \
+		exit 1; \
+	fi
+	if [[ -n "$$(git tag --points-at HEAD)" ]]; then \
+		echo "HEAD is already tagged ($$(git tag --points-at HEAD | tr '\n' ' ')); make a new commit before releasing." >&2; \
 		exit 1; \
 	fi
 	git tag "$$NEW_VERSION"
